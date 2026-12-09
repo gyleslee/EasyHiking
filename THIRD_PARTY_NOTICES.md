@@ -30,3 +30,9 @@ OSM 道路默认样式由维护者提供的 Locus-V5-outdoor 主题道路规则�
 - OSM France 服务说明：https://www.openstreetmap.fr/fonds-de-carte/
 
 DEM、BRouter rd5 和 PMTiles 文件不随源码提供。操作说明中的地图截图用于展示操作，请保留截图中的来源署名；不授予提取地图内容再分发的许可。
+
+## V2.0.0 地图组件与数据
+
+- GeoDesk GOL 2.5.3 采用 AGPL-3.0。上游源码见 [GeoDesk GOL](https://github.com/clarisma/geodesk-gol)，版本及下载校验见 tools/Prepare-GeoDesk.ps1。
+- Mapsforge 0.25.0 采用 LGPL-3.0，见 ThirdPartyNotices/Mapsforge。
+- 海洋多边形取自 [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) 的公有领域数据。行政分类补充数据取自 OpenStreetMap，许可及来源见 [数据说明](src/HikingGuide.Infrastructure/Maps/GeoDesk/HikingRouteAdminBoundaries.md)。

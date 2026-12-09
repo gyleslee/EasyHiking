@@ -64,6 +64,45 @@ public sealed class KmlTrackFileTests
         Assert.True(track.EndPoint?.DistanceFromStart > 0);
     }
 
+    [Theory]
+    [InlineData("TbuluKmlVersion2", true)]
+    [InlineData("OtherExporter", false)]
+    public async Task Import_TbuluRecordedParts_KeepSegmentsAndTimestamps(string documentId, bool groupParts)
+    {
+        using var context = new TrackFileTestContext();
+        var path = context.OutputPath("recorded-parts.kml");
+        await File.WriteAllTextAsync(path, $$"""
+            <kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2">
+              <Document id="{{documentId}}"><name>两日路线</name>
+                <ExtendedData><Data name="TrackId"><value>123</value></Data></ExtendedData>
+                <Folder id="TbuluTrackFolder"><name>轨迹</name>
+                  <Placemark><name>轨迹片段1</name><gx:Track>
+                    <when>2026-06-25T01:00:00Z</when><when>2026-06-25T02:00:00Z</when>
+                    <gx:coord>113 39 100</gx:coord><gx:coord>113.01 39 120</gx:coord>
+                  </gx:Track></Placemark>
+                  <Placemark><name>轨迹片段2</name><gx:Track>
+                    <when>2026-06-26T01:00:00Z</when><when>2026-06-26T02:00:00Z</when>
+                    <gx:coord>113.02 39 125</gx:coord><gx:coord>113.03 39 150</gx:coord>
+                  </gx:Track></Placemark>
+                </Folder>
+              </Document>
+            </kml>
+            """);
+        var result = await context.Service.ImportAsync(path);
+        Assert.True(result.IsSuccess);
+        Assert.Equal(groupParts ? 1 : 2, result.Tracks.Count);
+        var segments = result.Tracks.SelectMany(track => track.Segments).ToArray();
+        Assert.Equal(2, segments.Length);
+        Assert.Equal(new DateTimeOffset(2026, 6, 26, 1, 0, 0, TimeSpan.Zero), segments[1].StartPoint!.Timestamp);
+        Assert.Equal(113.02, segments[1].StartPoint!.Longitude);
+        if (groupParts)
+        {
+            Assert.Equal("两日路线", result.Tracks[0].Name);
+            Assert.Equal("轨迹片段2", segments[1].Name);
+            Assert.Equal(2, Assert.Single(result.Tracks[0].GetSplitSections()).GeometryParts.Count);
+        }
+    }
+
     [Fact]
     public async Task Import_Point_ReadsDescriptionElevationAndTimestamp()
     {

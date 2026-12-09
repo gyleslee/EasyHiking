@@ -46,8 +46,6 @@ public sealed partial class MapSourceTemplateService
         return result;
     }
 
-    private string BuildValidationUrl(string template) => BuildTileUrl(template, 0, 0, 0);
-
     [GeneratedRegex("\\{zoom\\}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ZoomTokenRegex();
 }

@@ -1,13 +1,18 @@
-﻿import { TrackDisplay } from "./track-display.js";
+import { TrackDisplay } from "./track-display.js";
 import { KilometerMarks } from "./kilometer-marks.js";
 import { MarkerDisplay } from "./marker-display.js";
 import { TrackScene, trackArrowImages } from "./track-scene.js";
 import { GpuContourLayer } from "./gpu-contours.js";
+import {addThemeLayers,releaseThemeImages,themeImageMetrics,themeWorkMetrics,updateThemePreview} from "./theme-renderer.js";
+import {themeFilterMatches} from "./theme-active-layers.js";
+import { configureGeoDeskSlot } from "./geodesk-style.js";
+import { configureMountedSlot, applyMountedVector, mountedLayers } from "./mounted-map-style.js";
+import { configureWorldFallback, worldFallbackLayers, worldFallbackAttribution, worldOverviewSource } from "./world-fallback.js";
 import { mapPanKey } from "./map-keyboard.js";
 import { StartupMapLoad } from "./startup-map-load.js";
 import * as maplibregl from "./vendor/maplibre-gl.mjs";
 import { listen, post, setTerrainEditingLock } from "./bridge.js";
-import { Terrain3DController } from "./terrain3d.js";
+import { Terrain3DController, flatMapZoom, overviewProjection, overviewSky } from "./terrain3d.js";
 import { TerrainNavigation } from "./terrain-navigation.js";
 import { ZoomNavigationControl } from "./zoom-navigation.js";
 import { OfflineRegionSelection } from "./offline-region.js";
@@ -28,6 +33,14 @@ let selectedSplitSectionIds = [];
 let lastMouseFrame = 0;
 let suppressNextViewPersistence = false;
 let lastTracks = emptyCollection;
+let osmHikingRouteOrder = 0;
+let localTrackPreviewOrder = 0;
+let localTrackPreviewPopup = null;
+window.hikingGuideLocalTrackTest = () => {
+  const source = map.getSource("localTrackPreview");
+  return source?.serialize()?.data?.features?.length ?? 0;
+};
+window.hikingGuideLocalTrackTest.layers = () => map.getLayersOrder();
 let lastSplitSections = emptyCollection;
 let lastWaypoints = emptyCollection;
 let lastGuideNodes = emptyCollection;
@@ -89,19 +102,25 @@ window.addEventListener("error", event => {
 });
 window.addEventListener("unhandledrejection",event=>{if(terrain3D?.handleRenderError(event.reason?.message,event.reason?.stack))return;post("MapError",{projectId,revision,message:`JavaScript异步错误：${event.reason?.message||"未知错误"}`});});
 
+let placeSearchMarker = null;
 const map = new maplibregl.Map({
   container: "map",
   center: [113.3, 23.1],
   zoom: 5,
+  minZoom: 1.5,
   attributionControl: false,
   renderWorldCopies: true,
   bearingSnap: 0,
   locale: { "NavigationControl.ZoomIn": "放大", "NavigationControl.ZoomOut": "缩小", "NavigationControl.ResetBearing": "向北" },
   style: {
     version: 8,
+    projection: overviewProjection,
+    sky: overviewSky,
     sources: {
       favorites: { type: "geojson", data: emptyCollection },
       tracks: { type: "geojson", data: emptyCollection, tolerance: 0, maxzoom: 22, buffer: 128 },
+      osmHikingRoutePreview: { type: "geojson", data: emptyCollection },
+      localTrackPreview: { type: "geojson", data: emptyCollection },
       splitSections: { type: "geojson", data: emptyCollection },
       directionArrows: { type: "geojson", data: emptyCollection },
       waypoints: { type: "geojson", data: emptyCollection },
@@ -116,6 +135,11 @@ const map = new maplibregl.Map({
     layers: [
       { id: "background", type: "background", paint: { "background-color": "#eef1f4" } },
       { id: "elevation-hover", type: "circle", source: "elevationHover", paint: { "circle-radius": 8, "circle-color": "#ff7a00", "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } },
+      { id: "osm-hiking-route-outline", type: "line", source: "osmHikingRoutePreview", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": 7 } },
+      { id: "osm-hiking-route-main", type: "line", source: "osmHikingRoutePreview", filter: ["==", ["get", "main"], true], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#8c3382", "line-width": 4 } },
+      { id: "osm-hiking-route-branches", type: "line", source: "osmHikingRoutePreview", filter: ["==", ["get", "main"], false], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#74554a", "line-width": 3, "line-dasharray": [2, 1.5] } },
+      { id: "local-track-preview-line", type: "line", source: "localTrackPreview", filter: ["==", ["geometry-type"], "LineString"], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#146d89", "line-width": 4, "line-dasharray": [3, 1.2] } },
+      { id: "local-track-preview-points", type: "circle", source: "localTrackPreview", filter: ["==", ["geometry-type"], "Point"], paint: { "circle-radius": 5, "circle-color": "#146d89", "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } },
       { id: "tracks-normal", type: "line", source: "tracks", filter: ["==", ["get", "isActive"], false], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 3, "line-opacity": .82 } },
       { id: "tracks-active", type: "line", source: "tracks", filter: ["==", ["get", "isActive"], true], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 4, "line-opacity": .94 } },
       { id: "tracks-selected", type: "line", source: "tracks", filter: ["==", ["get", "trackId"], "__none__"], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffcf33", "line-width": 8, "line-opacity": .9 } },
@@ -141,11 +165,15 @@ const map = new maplibregl.Map({
       ,{ id: "route-preview-brouter", type: "line", source: "routePreviewLegs",
         filter: ["==", ["get", "mode"], "BRouter"],
         layout: { "line-cap": "round", "line-join": "round" },
-        paint: { "line-color": "#246bd6", "line-width": 5, "line-opacity": .95 } }
+        paint: { "line-color": ["get", "color"], "line-width": 5, "line-opacity": .95 } }
+      ,{ id: "route-preview-gol", type: "line", source: "routePreviewLegs",
+        filter: ["==", ["get", "mode"], "Gol"],
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": ["get", "color"], "line-width": 5, "line-opacity": .95 } }
       ,{ id: "route-preview-manual", type: "line", source: "routePreviewLegs",
         filter: ["==", ["get", "mode"], "Manual"],
         layout: { "line-cap": "round", "line-join": "round" },
-        paint: { "line-color": "#ed722d", "line-width": 5, "line-dasharray": [2, 1.5] } }
+        paint: { "line-color": ["get", "color"], "line-width": 5, "line-dasharray": [2, 1.5] } }
       ,{ id: "route-preview-points", type: "circle", source: "routePreviewPoints",
         paint: { "circle-radius": 8, "circle-color": ["match", ["get", "role"],
           "Start", "#27a64c", "End", "#da3b38", "#ffcf33"],
@@ -159,6 +187,7 @@ const map = new maplibregl.Map({
 });
 
 for(const event of ['dragstart','rotatestart','pitchstart'])map.on(event,hideMarkerPopup);
+map.on("zoom", () => map.getContainer().classList.toggle("globe-overview", map.getZoom() < flatMapZoom));
 const startupMapLoad = new StartupMapLoad(map, error => post("MapError", { message: error?.message || "加载地图图层失败" }));
 map.on('render',()=>{if(!gpuContourProbe)return;const now=performance.now();if(gpuLastFrame&&now-gpuLastFrame<250){gpuFrameTimes.push(now-gpuLastFrame);if(gpuFrameTimes.length>6000)gpuFrameTimes.shift();}gpuLastFrame=now;gpuRenderFrames++;});
 map.on('webglcontextlost',()=>{gpuContextLostCount++;});
@@ -225,10 +254,17 @@ window.hikingGuideT10Test = {
     camera: { longitude: map.getCenter().lng, latitude: map.getCenter().lat, zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() },
     panEnabled: map.dragPan.isEnabled(), dragging: draggingTrackHandle !== null, trackIds: lastTracks.features.map(f => f.properties.trackId),
     waypointIds: lastWaypoints.features.map(f => f.properties.waypointId), guideNodeIds: lastGuideNodes.features.map(f => f.properties.guideNodeId) }),
+  routePreview: () => ({ legs: map.getStyle().sources.routePreviewLegs.data.features.map(f => f.properties),
+    rendered: map.queryRenderedFeatures({ layers: ["route-preview-gol", "route-preview-brouter", "route-preview-manual"]
+      .filter(id => map.getLayer(id)) }).map(f => ({ layer: f.layer.id, mode: f.properties.mode, color: f.properties.color })) }),
   point: (id, index = 0) => { const f = lastTracks.features.find(f => f.properties.trackId === id); const c = f?.geometry.coordinates[0]?.[index]; return c ? map.project(c) : null; },
   location: (id, fraction = .4) => { const feature = lastTracks.features.find(f => f.properties.trackId === id) || lastSplitSections.features.find(f => f.properties.splitSectionId === id); const part = feature?.geometry.coordinates[0]; if (!part?.length) return null; const value = (part.length - 1) * fraction, i = Math.floor(value), a = part[i], b = part[Math.min(i + 1, part.length - 1)], t = value - i; return map.project([a[0] + (b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]); },
   handle: id => { const f = trackEditHandles.features.find(f => f.properties.pointId === id); return f ? map.project(f.geometry.coordinates) : null; },
   center: (id, zoom = 16) => { const f = lastTracks.features.find(f => f.properties.trackId === id); const part = f?.geometry.coordinates[0]; if (part?.length) map.jumpTo({ center: part[Math.floor(part.length / 2)], zoom }); }
+};
+window.hikingGuideOsmRoutesTest = {
+  features: () => map.getStyle().sources.osmHikingRoutePreview?.data?.features || [],
+  rendered: () => map.queryRenderedFeatures({ layers: ["osm-hiking-route-main", "osm-hiking-route-branches"] }).length
 };
 window.hikingGuideFavoriteTest = {
   inspect: () => ({ selectedId: favoriteInteraction.selectedId, popupCount: document.querySelectorAll(".favorite-map-card").length,
@@ -341,6 +377,29 @@ map.getContainer().addEventListener("keydown", event => {
   }
 }, true);
 map.on("click", event => {
+  if (map.getLayer("local-track-preview-points") && !routePlanning && !trackEdit && !offlineSelection.active) {
+    const point = map.queryRenderedFeatures(event.point, { layers: ["local-track-preview-points"] })[0];
+    if (point) {
+      const content = document.createElement("div");
+      const info = point.properties || {};
+      let links = [];
+      try { links = JSON.parse(info.links || "[]"); } catch {}
+      for (const text of [info.name, point.geometry.coordinates.join(", "), info.elevation == null ? "" : `海拔 ${info.elevation} m`, info.description, ...links]) {
+        if (!text) continue;
+        const line = document.createElement("div");
+        line.style.whiteSpace = "pre-wrap";
+        line.style.overflowWrap = "anywhere";
+        line.textContent = String(text);
+        content.appendChild(line);
+      }
+      localTrackPreviewPopup?.remove();
+      localTrackPreviewPopup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
+      return;
+    }
+  }
+  placeSearchMarker?.remove();
+  placeSearchMarker = null;
+  if (themeEditorActive) {selectThemeFeature(event.point);return;}
   if(offlineSelection.active)return;
   if (!lineHit(event.point) && performance.now()-dragEndedAt>=180) post("TrackSelectionCleared", {projectId,revision});
   if (event.originalEvent?.target?.closest?.(".favorite-map-popup")) return;
@@ -374,13 +433,16 @@ map.on("click", event => {
   if (markerHit) return;
   if (performance.now() - dragEndedAt < 180) return;
   const track = lineHit(event.point);
-  if (!track?.properties?.trackId) return;
+  if (!track?.properties?.trackId) {
+    return;
+  }
   if (event.originalEvent) event.originalEvent.__hgTrackHit = true;
   if (snapPickNodeId) {
     post("TrackSnapLocationPicked", { projectId, revision, guideNodeId: snapPickNodeId,
       latitude: event.lngLat.lat, longitude: event.lngLat.lng });
     snapPickNodeId = null; map.getCanvas().style.cursor = ""; return;
   }
+  trackDisplay?.prioritize("project");
   // Alt 可选择分段所属整轨；Ctrl 负责加选/取消，二者可组合。
   const section = event.originalEvent?.altKey ? null : lineHit(event.point, ["split-sections-hit"], trackEdit ? trackPickProfile.editPixels : trackPickProfile.normalPixels, track.properties.trackId);
   // 普通模式保留攻略分段点选；编辑模式才将同一条线交给原始轨迹点编辑。
@@ -403,6 +465,7 @@ map.on("click", event => {
     ctrlKey: event.originalEvent?.ctrlKey === true });
 });
 map.on("contextmenu", event => {
+  if (themeEditorActive) return;
   if(offlineSelection.active)return;
   event.preventDefault();
   if (terrainNavigation.suppressContext()) return;
@@ -588,9 +651,17 @@ for (const layer of ["guide-segments", "guide-segments-selected"]) {
   });
 }
 
+const themeStyleErrors = [];
 map.on("error", event => {
   if((event.sourceId||event.error?.sourceId)==="terrain-dem-source")return;
+  if ((event.sourceId || event.error?.sourceId) === worldOverviewSource ||
+      String(event.error?.url || "").startsWith("https://tiles.openfreemap.org/planet")) {
+    console.warn("全球国家概览暂时不可用", event.error);
+    return;
+  }
   const message = event?.error?.message || "地图渲染发生未知错误";
+  if (message.includes("-xml-") && themeStyleErrors.length < 30 && !themeStyleErrors.includes(message))
+    themeStyleErrors.push(message);
   if(event.sourceId==="osm-road-source"||event.error?.sourceId==="osm-road-source"||String(event.error?.url||"").includes("hikingguide-roads.local")){
     if(Number(event.error?.status)===410||/\b410\b/.test(message))return;
     if(Date.now()-(tileErrorTimes.get("osm-roads")||0)>10000){tileErrorTimes.set("osm-roads",Date.now());post("TileError",{projectId,revision,message:"OSM路网生成失败，请检查BRouter路由数据完整性、版本及缓存目录。可放大地图后重试；原始路由数据未改变。"});}return;
@@ -615,17 +686,17 @@ map.on("error", event => {
 });
 
 function accepts(command) {
-  if (["Initialize","ClearProject","SetMapSource","SetMapLayerStack","BeginOfflineRegion","CancelOfflineRegion","ClearOfflineRegion","SetOfflineTerrain","SetOsmRoads","SetTerrainState","SetTerrainCamera","TerrainHealthResult","PauseTerrain","ClearGpuContours","SetMarkerDisplay","SetTrackDisplay"].includes(command.type)) return true;
+  if (["Initialize","ClearProject","SetMapSource","SetMapLayerStack","BeginOfflineRegion","CancelOfflineRegion","ClearOfflineRegion","SetOfflineTerrain","SetOsmRoads","SetTerrainState","SetTerrainCamera","TerrainHealthResult","PauseTerrain","ClearGpuContours","SetMarkerDisplay","SetTrackDisplay","ThemeEditorMode","ThemeEditorPreview","ThemeEditorPatch"].includes(command.type)) return true;
   return command.projectId === projectId && Number(command.revision || 0) >= revision;
 }
 
-function setGeoJson(sourceId, geoJson, command) {
+function setGeoJson(sourceId, geoJson, command, appendTracks = false) {
   if (!accepts(command)) return;
   const started = performance.now();
-  if(sourceId === "tracks") { trackScene ??= new TrackScene(map); if(trackDisplay)trackScene.setDisplayStyles(trackDisplay.styles); trackScene.set(geoJson || emptyCollection); }
+  if(sourceId === "tracks") { trackScene ??= new TrackScene(map); if(trackDisplay)trackScene.setDisplayStyles(trackDisplay.styles); trackScene.set(geoJson || emptyCollection, appendTracks); }
   else if(sourceId==="waypoints"||sourceId==="guideNodes"){markerDisplay??=new MarkerDisplay(map,f=>{const p=f.properties;post("MediaThumbnailRequested",{projectId,revision,...(p.guideNodeId?{guideNodeId:p.guideNodeId}:{waypointId:p.waypointId})});});markerDisplay.set(sourceId,geoJson||emptyCollection);}
   else map.getSource(sourceId)?.setData(geoJson || emptyCollection);
-  if (sourceId === "tracks") lastTracks = geoJson || emptyCollection;
+  if (sourceId === "tracks") lastTracks = { ...geoJson, features: trackScene.features };
   if (sourceId === "waypoints") lastWaypoints = geoJson || emptyCollection;
   if (sourceId === "guideNodes") lastGuideNodes = geoJson || emptyCollection;
   if (sourceId === "guideSegments") lastGuideSegments = geoJson || emptyCollection;
@@ -661,21 +732,206 @@ const rasterSlots = [
   { slot: "overlay1", label: "叠加层1", source: "raster-overlay-1-source", layer: "raster-overlay-1-layer" },
   { slot: "overlay2", label: "叠加层2", source: "raster-overlay-2-source", layer: "raster-overlay-2-layer" }
 ];
+let themeEditorActive = false, themeEditorSequence = -1;
+let themeEditorSlot = "base";
+let themeSelectionTimer = 0;
+const themeSelectionSource = "theme-editor-selection";
+function showThemeSelection(feature) {
+  if (!map.getSource(themeSelectionSource)) {
+    if (!feature) return;
+    map.addSource(themeSelectionSource,{type:"geojson",data:emptyCollection});
+    for (const [suffix,type,paint] of [
+      ["area","fill",{"fill-color":"#ff58ad","fill-opacity":.24}],
+      ["line","line",{"line-color":"#ec218b","line-width":3.5}],
+      ["point","circle",{"circle-color":"#e1248d","circle-radius":6,"circle-stroke-color":"#fff","circle-stroke-width":2}]
+    ]) map.addLayer({id:themeSelectionSource+"-"+suffix,source:themeSelectionSource,type,paint,
+      filter:["==",["geometry-type"],{fill:"Polygon",line:"LineString",circle:"Point"}[type]]},"tracks-normal");
+  }
+  map.getSource(themeSelectionSource).setData(feature
+    ? {type:"Feature",geometry:feature.geometry,properties:{}} : emptyCollection);
+  clearTimeout(themeSelectionTimer);
+  if (feature) themeSelectionTimer = setTimeout(() => showThemeSelection(null), 450);
+}
+function selectThemeFeature(point,preferredLayer,requireName = false) {
+  const picked = map.queryRenderedFeatures([[point.x-4,point.y-4],[point.x+4,point.y+4]])
+    .find(feature=>(feature.source?.startsWith("mounted-") || feature.source?.startsWith("geodesk-") && (feature.properties?.osm_id || feature.properties?.map_feature_id)) &&
+      (!themeEditorActive || feature.source === "geodesk-" + themeEditorSlot || feature.source?.startsWith("mounted-"+themeEditorSlot+"-")) &&
+      (!preferredLayer || feature.sourceLayer===preferredLayer) &&
+      (!requireName || feature.properties.name || feature.properties["name:zh"]) &&
+      !feature.layer.id.endsWith("-style-probe"));
+  showThemeSelection(picked);
+  if (!picked) {post("ThemeEditorFeature",{found:false});return false;}
+  const slot = rasterSlots.find(item=>"geodesk-"+item.slot===picked.source || item.mounted?.some(state=>state.id===picked.source));
+  const mounted = slot?.mounted?.find(state=>state.id===picked.source);
+  const theme = mounted ? mounted.adaptation : slot?.value?.theme;
+  const zoom = map.getZoom();
+  const renderedLayers = new Set((mounted?.vectorLayers ?? slot?.vectorLayers ?? []).map(layer=>layer.id));
+  const layers = (theme?.layers || []).filter(layer=>layer.sourceLayer===picked.sourceLayer &&
+    layer.minZoom<=zoom && layer.maxZoom>zoom && renderedLayers.has(picked.source+"-xml-"+layer.id) &&
+    themeFilterMatches(layer.filter,picked.properties,picked.geometry.type)===true)
+    .map(layer=>({id:layer.id.replace(/-mounted-\d+$/,""),ruleId:layer.ruleId,type:layer.type,phase:layer.phase,order:layer.order}));
+  post("ThemeEditorFeature",{found:true,slot:slot?.slot,sourceLayer:mounted?.member.schema?.[picked.sourceLayer]??picked.sourceLayer,
+    geometry:picked.geometry.type,zoom,
+    osmId:picked.properties.osm_id || picked.properties.map_feature_id || (mounted ? "本地 MVT 地物" : null),properties:picked.properties,layers});
+  return true;
+}
+function finishThemeEditor() {
+  themeEditorActive=false;
+  themeEditorSequence=-1;
+  showThemeSelection(null);
+  for(const slot of rasterSlots) {
+    if(slot.editorBase){
+      configureGeoDeskSlot(map,slot,slot.editorBase);
+      slot.value=slot.editorBase;
+      slot.editorBase=null;
+    }
+    for(const state of slot.mounted??[])if(state.previewTheme!==undefined){
+      state.previewTheme=undefined;
+      applyMountedVector(map,state);
+    }
+  }
+  ensureRasterLayerOrder();
+  releaseThemeImages(map,[...rasterSlots,...rasterSlots.flatMap(slot=>slot.mounted??[])]);
+}
+function applyThemeEditorPreview(payload) {
+  if(!themeEditorActive || !Number.isSafeInteger(payload.sequence) || payload.sequence<=themeEditorSequence) return;
+  const slot=rasterSlots.find(item=>item.slot===payload.slot);
+  if(!slot) return;
+  themeEditorSlot=slot.slot;
+  themeEditorSequence=payload.sequence;
+  showThemeSelection(null);
+  for(const previous of rasterSlots) if(previous!==slot && previous.editorBase) {
+    configureGeoDeskSlot(map,previous,previous.editorBase);
+    previous.value=previous.editorBase;
+    previous.editorBase=null;
+  }
+  if(!slot.value?.vector) {
+    for(const state of slot.mounted??[])if(state.member.isVector){
+      state.previewTheme=payload.theme??undefined;
+      applyMountedVector(map,state,state.previewTheme);
+    }
+    ensureRasterLayerOrder();
+    releaseThemeImages(map,[...rasterSlots,...rasterSlots.flatMap(slot=>slot.mounted??[])]);
+    return;
+  }
+  slot.editorBase ??= slot.value;
+  const value=payload.theme ? {...slot.editorBase,theme:payload.theme} : slot.editorBase;
+  configureGeoDeskSlot(map,slot,value);
+  slot.value=value;
+  ensureRasterLayerOrder();
+  releaseThemeImages(map,rasterSlots);
+}
 let mapSettingsRevision = -1;
 let rasterAttribution = null;
 let combinedAttribution = [];
 const tileErrorTimes = new Map();
+let themeRefresh;
+let allThemeSourcesDirty = false;
+let dirtyThemeSources = new Set();
+let themeOrderMilliseconds = 0;
+function refreshVisibleThemes(allSources, sources) {
+  let changed = false;
+  for (const slot of rasterSlots) {
+    for(const state of slot.mounted??[])if(state.member.isVector&&state.visible&&(allSources||sources.has(state.id))){
+      changed=applyMountedVector(map,state,state.previewTheme)||changed;
+    }
+    const value = slot.value;
+    const source = "geodesk-"+slot.slot;
+    if (!value?.vector || !value.theme || !value.visible || (!allSources&&!sources.has(source))) continue;
+    changed = addThemeLayers(map,slot,source,value.theme,value) || changed;
+  }
+  if (changed) {
+    ensureRasterLayerOrder();
+    releaseThemeImages(map,[...rasterSlots,...rasterSlots.flatMap(slot=>slot.mounted??[])]);
+  }
+}
+function scheduleThemeRefresh(source) {
+  if (source) dirtyThemeSources.add(source);
+  else allThemeSourcesDirty = true;
+  if (themeRefresh !== undefined) return;
+  themeRefresh = setTimeout(()=>{
+    themeRefresh = undefined;
+    const allSources = allThemeSourcesDirty;
+    const sources = dirtyThemeSources;
+    allThemeSourcesDirty = false;
+    dirtyThemeSources = new Set();
+    refreshVisibleThemes(allSources, sources);
+  },35);
+}
+map.on("moveend",()=>scheduleThemeRefresh());
+map.on("sourcedata",event=>{
+  if ((event.sourceId?.startsWith("geodesk-")||event.sourceId?.startsWith("mounted-")) && (event.coord || event.sourceDataType === "content"))
+    scheduleThemeRefresh(event.sourceId);
+});
 function ensureRasterLayerOrder() {
-  const business = map.getStyle().layers.find(l => l.type !== "background" && l.type !== "raster" && !l.id.startsWith("osm-road-") && !l.id.startsWith("dem-"))?.id;
-  for (const slot of rasterSlots) if (map.getLayer(slot.layer)) map.moveLayer(slot.layer, business);
-  for (const id of ["dem-hillshade", "dem-contours-low", "dem-contours-high", "dem-gpu-contours", "dem-contour-labels"]) if (map.getLayer(id)) map.moveLayer(id, business);
+  const started = performance.now();
+  const order = map.getLayersOrder();
+  const business = order.find(id => !worldFallbackLayers.includes(id) && !id.startsWith("osm-road-") && !id.startsWith("dem-") && !id.startsWith("geodesk-") && !id.startsWith("mounted-") &&
+    !["background","raster","custom"].includes(map.getLayer(id)?.type));
+  const wanted = worldFallbackLayers.filter(id => map.getLayer(id));
+  const mixedSlots = new Set(rasterSlots.filter(slot => slot.mounted?.some(member => member.online)));
+  for (const slot of rasterSlots) {
+    if (map.getLayer(slot.layer)) wanted.push(slot.layer);
+    for (const layer of slot.vectorLayers || []) if (layer.phase === "area") wanted.push(layer.id);
+    for (const layer of mountedLayers(slot, mixedSlots.has(slot)))
+      if (mixedSlots.has(slot) || layer.phase === "area") wanted.push(layer.id);
+  }
+  for (const id of ["dem-hillshade", "dem-contours-low", "dem-contours-high", "dem-gpu-contours", "dem-contour-labels"])
+    if (map.getLayer(id)) wanted.push(id);
+  for (const slot of rasterSlots) if (!mixedSlots.has(slot))
+    for (const layer of mountedLayers(slot)) if (layer.phase === "rasterAbove") wanted.push(layer.id);
+  for (const phase of ["detail", "route", "label"])
+    for (const slot of rasterSlots)
+      for (const layer of [...slot.vectorLayers ?? [], ...(mixedSlots.has(slot) ? [] : mountedLayers(slot))])
+        if (layer.phase === phase) wanted.push(layer.id);
+  const requested = new Set(wanted);
+  const boundary = business ? order.indexOf(business) : order.length;
+  const present = order.slice(0,boundary).filter(id=>requested.has(id));
+  if (present.length !== wanted.length || present.some((id,i)=>id!==wanted[i]))
+    for (const id of wanted) map.moveLayer(id,business);
   for (const id of ["guide-segments", "guide-segments-selected"]) if (map.getLayer(id) && map.getLayer("waypoints")) map.moveLayer(id, "waypoints");
   osmRoads.reorder();
   trackDisplay?.reorder();
   if (map.getLayer("elevation-hover")) map.moveLayer("elevation-hover");
+  themeOrderMilliseconds += performance.now() - started;
 }
 let terrainSignature = "";
 let lastTerrainViewport = 0;
+let offlinePointer = null;
+let lastOfflineFocus = 0;
+let offlineFocusTimer;
+function postOfflineFocus() {
+  clearTimeout(offlineFocusTimer);
+  offlineFocusTimer = undefined;
+  lastOfflineFocus = performance.now();
+  const bounds = map.getCanvas().getBoundingClientRect();
+  const x = offlinePointer?.x - bounds.left;
+  const y = offlinePointer?.y - bounds.top;
+  const point = x >= 0 && y >= 0 && x < bounds.width && y < bounds.height
+    ? map.unproject([x,y]) : map.getCenter();
+  post("OfflineTileFocus",{longitude:point.lng,latitude:point.lat});
+}
+function queueOfflineFocus() {
+  const delay = 40 - (performance.now() - lastOfflineFocus);
+  if (delay <= 0) postOfflineFocus();
+  else offlineFocusTimer ??= setTimeout(postOfflineFocus,delay);
+}
+map.getCanvasContainer().addEventListener("pointermove",event=>{
+  if (event.pointerType === "touch") return;
+  offlinePointer = {x:event.clientX,y:event.clientY};
+  queueOfflineFocus();
+});
+map.getCanvasContainer().addEventListener("pointerleave",()=>{
+  offlinePointer = null;
+  postOfflineFocus();
+});
+window.addEventListener("blur",()=>{
+  offlinePointer = null;
+  postOfflineFocus();
+});
+map.on("load",postOfflineFocus);
+map.on("move",queueOfflineFocus);
+map.on("moveend",postOfflineFocus);
 function postTerrainViewport() {
   const b=map.getBounds();
   post("TerrainViewport",{west:b.getWest(),south:b.getSouth(),east:b.getEast(),north:b.getNorth()});
@@ -696,7 +952,7 @@ function setOfflineTerrain(value) {
   terrainSignature = signature;
   const before = map.getStyle().layers.find(l => l.type !== "background" && l.type !== "raster")?.id;
   const definitions = [
-    { id: "dem-hillshade", kind: "hillshade", visible: value.hillshade, min: 13, max: 22, opacity: value.opacity ?? .3 }
+    { id: "dem-hillshade", kind: "hillshade", visible: value.hillshade, min: 13, max: value.hillshadeMaxZoom ?? 16, opacity: value.opacity ?? .3 }
   ];
   for (const d of definitions) {
     const signature=d.kind==="hillshade"?(value.hillshadeSignature||value.signature):value.signature;
@@ -705,7 +961,7 @@ function setOfflineTerrain(value) {
     if(!value.signature)continue;
     if(!map.getSource(d.id)&&d.visible){
       map.addSource(d.id,{type:"raster",tiles:[template],tileSize:256,minzoom:d.min,maxzoom:d.max});
-      map.addLayer({id:d.id,type:"raster",source:d.id,minzoom:d.min,...(d.end?{maxzoom:d.end}:{}),paint:{"raster-opacity":d.opacity,"raster-fade-duration":0}},before);
+      map.addLayer({id:d.id,type:"raster",source:d.id,minzoom:d.min,...(d.end?{maxzoom:d.end}:{}),paint:{"raster-opacity":d.opacity,"raster-fade-duration":0,"raster-resampling":"linear"}},before);
     }
     if(map.getLayer(d.id)){map.setLayoutProperty(d.id,"visibility",d.visible?"visible":"none");map.setPaintProperty(d.id,"raster-opacity",d.opacity);}
   }
@@ -721,7 +977,8 @@ window.hikingGuideLayerContinuityTest={
 };
 window.hikingGuideTerrainTest = {
   camera: (zoom=15) => map.jumpTo({center:[113.32,24.42],zoom,bearing:0,pitch:0}),
-  inspect: () => ({ signature: terrainSignature, gpu:gpuContourProbe?.inspect(),labelOpacity:map.getLayer("dem-contour-labels")?map.getPaintProperty("dem-contour-labels","icon-opacity"):null,
+  inspect: () => ({ signature: terrainSignature, zoom:map.getZoom(), hillshadeMaxZoom:map.getSource("dem-hillshade")?.maxzoom,
+    gpu:gpuContourProbe?.inspect(),labelOpacity:map.getLayer("dem-contour-labels")?map.getPaintProperty("dem-contour-labels","icon-opacity"):null,
     layers:[map.getLayer('dem-hillshade')?{id:'dem-hillshade',visible:map.getLayoutProperty('dem-hillshade','visibility')!=='none',opacity:map.getPaintProperty('dem-hillshade','raster-opacity'),loaded:map.isSourceLoaded('dem-hillshade')}:null,
       gpuContourProbe?{id:'dem-gpu-contours',visible:gpuContourProbe.active(),loaded:gpuContourProbe.tiles.size>0&&gpuContourProbe.pending.size===0}:null] })
 };
@@ -729,6 +986,8 @@ function setMapLayerStack(payload) {
   const incoming = Number(payload.settingsRevision);
   if (!Number.isFinite(incoming) || incoming < mapSettingsRevision) return;
   mapSettingsRevision = incoming;
+  terrain3D.setOfflineBase(!!(payload.base?.offlineBase && payload.base.visible));
+  configureWorldFallback(map, payload.base);
   if (startupMapLoad.waiting) {
     const base = payload.base;
     startupMapLoad.start(!!base?.sourceId && base.visible && base.opacity > 0 && !!base.templates?.length);
@@ -736,7 +995,16 @@ function setMapLayerStack(payload) {
   }
   for (const slot of rasterSlots) {
     if (slot.slot !== "base" && startupMapLoad.waiting) continue;
-    const value = payload[slot.slot];
+    const requested = payload[slot.slot];
+    let value = requested;
+    if (slot.editorBase) {
+      if (requested?.vector && requested.vector===slot.editorBase.vector) {
+        slot.editorBase=requested;
+        value={...requested,theme:slot.value?.theme};
+      } else slot.editorBase=null;
+    }
+    configureGeoDeskSlot(map, slot, value);
+    configureMountedSlot(map,slot,value);
     const signature = value?.sourceId ? JSON.stringify([value.sourceId, value.templates, value.minZoom, value.maxZoom]) : null;
     if (signature !== slot.signature || (signature && !map.getSource(slot.source))) {
       if (map.getLayer(slot.layer)) map.removeLayer(slot.layer);
@@ -754,13 +1022,189 @@ function setMapLayerStack(payload) {
     }
   }
   ensureRasterLayerOrder();
+  releaseThemeImages(map,[...rasterSlots,...rasterSlots.flatMap(slot=>slot.mounted??[])]);
   const seen = new Set();
   combinedAttribution = rasterSlots.filter(s => s.value?.sourceId && s.value.visible).map(s => (s.value.attribution || "").trim()).filter(a => a && !seen.has(a) && seen.add(a));
+  if (payload.base?.offlineBase && payload.base.visible) combinedAttribution.push(worldFallbackAttribution);
   if (rasterAttribution) map.removeControl(rasterAttribution);
   const escape = text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   rasterAttribution = new maplibregl.AttributionControl({ customAttribution: combinedAttribution.map(escape), compact: true });
   map.addControl(rasterAttribution);
 }
+window.hikingGuideGeoDeskTest = {
+  camera: (center, zoom, pitch = 0, bearing = 0) => map.jumpTo({center,zoom,pitch,bearing}),
+  inspect: () => {
+    const layers = rasterSlots.flatMap(slot => (slot.vectorLayers || []).map(l => l.id))
+      .filter(id => map.getLayer(id)?.type !== "background");
+    const features = layers.length ? map.queryRenderedFeatures({layers}) : [];
+    const counts = Object.fromEntries(layers.map(id=>[id,0]));
+    for (const feature of features) counts[feature.layer.id]++;
+    return {
+      rendered: features.length,
+      counts,
+      sources: Object.fromEntries(rasterSlots.map(s=>[s.slot,map.getSource("geodesk-"+s.slot)?.type || null])),
+      examples: features.slice(0,8).map(f=>f.properties.osm_id),
+      order: map.style.getLayersOrder(),
+      terrain: !!map.getTerrain(),
+      themes: rasterSlots.map(s=>({revision:s.vectorTheme,layerCount:s.vectorLayers?.length ?? 0})),
+      themeImages: themeImageMetrics(),
+      renderReady: map.loaded()
+    };
+  },
+  click: () => {
+    const ids = rasterSlots.flatMap(s => (s.vectorLayers || []).filter(l=>l.phase!=="area").map(l=>l.id));
+    if (!ids.length) return null;
+    for (let y=20;y<map.getCanvas().clientHeight;y+=14)
+      for (let x=20;x<map.getCanvas().clientWidth;x+=14) {
+        const point={x,y};
+        if (!map.queryRenderedFeatures([x,y],{layers:ids}).some(feature=>feature.properties?.osm_id)) continue;
+        const before=map.getContainer().querySelectorAll(".maplibregl-popup").length;
+        map.fire("click",{point,lngLat:map.unproject(point),originalEvent:new MouseEvent("click")});
+        return {hit:true,popupOpened:map.getContainer().querySelectorAll(".maplibregl-popup").length>before};
+      }
+    return null;
+  }
+};
+window.hikingGuideMountedTest = {
+  areas: () => {
+    const fillLayers = map.getStyle().layers.filter(layer=>layer.type==="fill" &&
+      (layer.source?.startsWith("mounted-base-") || layer.source==="geodesk-base"));
+    const counts = {};
+    for (const feature of fillLayers.length ? map.queryRenderedFeatures({layers:fillLayers.map(layer=>layer.id)}) : []) {
+      const name = feature.sourceLayer;
+      counts[name] = (counts[name]??0)+1;
+    }
+    return {counts, ground:map.getPaintProperty("background","background-color"),
+      sky:map.getStyle().sky?.["horizon-color"], pitch:map.getPitch(), terrain:!!map.getTerrain(), moving:map.isMoving()};
+  },
+  rememberSources: () => { window.hikingGuideMountedTest.savedSources = new Map(
+    rasterSlots.flatMap(slot=>(slot.mounted??[]).map(member=>[member.id,map.getSource(member.id)]))); },
+  sourcesUnchanged: () => [...(window.hikingGuideMountedTest.savedSources??[])].every(([id,source])=>map.getSource(id)===source),
+  inspect: () => ({
+    layers:rasterSlots.flatMap(slot=>mountedLayers(slot)).map(l=>({id:l.id,phase:l.phase,type:map.getLayer(l.id)?.type})),
+    rendered:map.queryRenderedFeatures().filter(f=>f.source?.startsWith("mounted-")).length,
+    sources:rasterSlots.flatMap(slot=>(slot.mounted??[]).map(state=>({id:state.id,type:map.getSource(state.id)?.type,opacity:state.opacity,
+      loaded:map.isSourceLoaded(state.id),readyTiles:map.style.tileManagers[state.id]?._inViewTiles.getAllTiles().filter(t=>t.state==="loaded").length??0}))),
+    order:map.getLayersOrder(),terrain:!!map.getTerrain(),
+    baseRasterReady:map.style.tileManagers["raster-base-source"]?._inViewTiles.getAllTiles().filter(t=>t.state==="loaded").length??0
+  }),
+  pixelResult: null,
+  pixels: async (slot,z,x,y) => {
+    window.hikingGuideMountedTest.pixelResult=null;
+    try {
+      const layer=rasterSlots.find(s=>s.slot===slot)?.mounted?.find(s=>!s.member.isVector);
+      if(!layer)throw new Error("no raster");
+      const uri=layer.member.url.replace("{z}",z).replace("{x}",x).replace("{y}",y);
+      const response=await fetch(uri);
+      if(!response.ok)throw new Error("HTTP "+response.status);
+      const bitmap=await createImageBitmap(await response.blob());
+      const canvas=document.createElement("canvas");
+      canvas.width=bitmap.width;canvas.height=bitmap.height;
+      const ctx=canvas.getContext("2d",{willReadFrequently:true});
+      ctx.drawImage(bitmap,0,0);
+      const original=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      ctx.fillStyle="rgb(20,80,120)";ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.globalAlpha=.5;ctx.drawImage(bitmap,0,0);
+      const blend=ctx.getImageData(0,0,canvas.width,canvas.height).data;
+      let transparent=0,partial=0,opaque=0,untouched=0,mismatch=0;
+      for(let i=0;i<original.length;i+=4){
+        const a=original[i+3];
+        if(a===0){transparent++;if(blend[i]===20&&blend[i+1]===80&&blend[i+2]===120)untouched++;}
+        else if(a===255)opaque++;
+        else partial++;
+        for(let component=0;component<3;component++){
+          const expected=[20,80,120][component]+(original[i+component]-[20,80,120][component])*a/510;
+          if(Math.abs(expected-blend[i+component])>4){mismatch++;break;}
+        }
+      }
+      bitmap.close();
+      window.hikingGuideMountedTest.pixelResult={transparent,partial,opaque,untouched,mismatch,
+        width:canvas.width,height:canvas.height,mime:response.headers.get("Content-Type")};
+    }catch(error){window.hikingGuideMountedTest.pixelResult={error:String(error)};}
+  }
+};
+window.hikingGuideThemeTest = {
+  inspect: (queryFeatures = true) => {
+    const ids = rasterSlots.flatMap(s => (s.vectorLayers || []).filter(l => l.rule).map(l => l.id));
+    const rendered = queryFeatures && ids.length
+      ? map.queryRenderedFeatures().filter(f=>f.layer.id.includes("-xml-")) : [];
+    const bySource = {};
+    for (const f of rendered) bySource[f.sourceLayer] = (bySource[f.sourceLayer] || 0) + 1;
+    const order = map.style.getLayersOrder();
+    const gpu = order.indexOf("dem-gpu-contours");
+    const ordered = gpu >= 0 && rasterSlots.flatMap(s=>s.vectorLayers || []).every(l =>
+      l.phase === "area" ? order.indexOf(l.id) < gpu : order.indexOf(l.id) > gpu);
+    return {drawn:rendered.length, bySource, ordered, terrain:!!map.getTerrain(), ready:map.loaded(),
+      images:themeImageMetrics(), loadedImages:map.listImages().filter(id=>id.startsWith("eh-")).length,
+      work:themeWorkMetrics(), orderMilliseconds:themeOrderMilliseconds,
+      revisions:rasterSlots.map(s=>s.vectorTheme), layers:ids.length, errors:[...themeStyleErrors]};
+  },
+  sourceInstance: () => map.getSource("geodesk-base"),
+  selectVisibleFeature: (preferredLayer, requireName = false) => {
+    if (!themeEditorActive) return false;
+    for (let y=30;y<map.getCanvas().clientHeight;y+=22)
+      for (let x=30;x<map.getCanvas().clientWidth;x+=22)
+        if (map.queryRenderedFeatures([x,y]).some(f=>f.source?.startsWith("geodesk-")&&f.layer.id.includes("-xml-")&&
+            f.source==="geodesk-"+themeEditorSlot &&
+            (!preferredLayer || f.sourceLayer===preferredLayer) &&
+            (!requireName || f.properties.name || f.properties["name:zh"])))
+          return selectThemeFeature({x,y},preferredLayer,requireName);
+    return false;
+  },
+  visibleEditedStyles: () => {
+    const ids = new Set(map.queryRenderedFeatures().map(f => f.layer.id));
+    return rasterSlots.flatMap(slot => (slot.vectorLayers || []).filter(layer => ids.has(layer.id)).map(layer => ({
+      paint: layer.spec?.paint, layout: layer.spec?.layout, type: layer.spec?.type
+    })));
+  },
+  visibleTintedSymbols: () => {
+    const tinted = new Set(rasterSlots.flatMap(slot => (slot.value?.theme?.images || [])
+      .filter(image=>image.tint && map.hasImage(image.id)).map(image=>image.id)));
+    return map.queryRenderedFeatures().filter(f => tinted.has(f.layer.layout?.["icon-image"])).length;
+  },
+  beginProfile: () => {
+    const profile = window.hikingGuideThemeProfile = {results:{},longTasks:[]};
+    if (globalThis.PerformanceObserver?.supportedEntryTypes?.includes("longtask")) {
+      profile.observer = new PerformanceObserver(list=>{
+        for (const item of list.getEntries()) profile.longTasks.push(item.duration);
+        if (profile.longTasks.length > 512) profile.longTasks.splice(0,profile.longTasks.length-512);
+      });
+      profile.observer.observe({type:"longtask"});
+    }
+    return true;
+  },
+  edit: (type,index) => {
+    const slot = rasterSlots[0], profile = window.hikingGuideThemeProfile;
+    if (!profile || !slot.vectorTheme) return false;
+    const visible = new Set(map.queryRenderedFeatures().map(feature=>feature.layer.id));
+    const isIcon = type === "icon";
+    const kind = isIcon ? "layout" : "paint";
+    const property = isIcon ? "icon-image" : type === "color" ? "line-color" : "line-width";
+    const layer = slot.vectorLayers.find(entry=> visible.has(entry.id) &&
+      (isIcon ? typeof entry.spec?.layout[property] === "string" : entry.spec?.type === "line"));
+    if (!layer) return false;
+    const previous = layer.spec[kind][property];
+    const replacement = isIcon ? map.listImages().find(id=>id.startsWith("eh-") && id!==previous)
+      : type === "color" ? "#ab11ef" : Number(previous || 1) + 2;
+    if (replacement == null || replacement===previous) return false;
+    const id = layer.id.slice("geodesk-base-xml-".length);
+    const revision = slot.vectorTheme;
+    const source = map.getSource("geodesk-base");
+    const sequence = (slot.previewSequence ?? 0)+1;
+    const start = performance.now();
+    const applied = updateThemePreview(map,slot,{revision,sequence,patches:[{id,kind,property,value:replacement}]});
+    const obsolete = updateThemePreview(map,slot,{revision,sequence:sequence-1,patches:[{id,kind,property,value:previous}]});
+    map.once("render",()=>{
+      const get = kind==="paint" ? map.getPaintProperty.bind(map) : map.getLayoutProperty.bind(map);
+      profile.results[index]={...applied,type,visibleMilliseconds:performance.now()-start,
+        retainedSource:source===map.getSource("geodesk-base"),retainedValue:get(layer.id,property)===replacement,
+        obsoleteIgnored:!obsolete.accepted};
+      updateThemePreview(map,slot,{revision,sequence:sequence+1,patches:[{id,kind,property,reset:true}]});
+    });
+    return true;
+  },
+  profile: () => ({results:window.hikingGuideThemeProfile?.results || {},longTasks:window.hikingGuideThemeProfile?.longTasks || []})
+};
 window.hikingGuideRasterTest = {
   inspect: () => ({ revision: mapSettingsRevision, slots: rasterSlots.map(s => ({ slot: s.slot, sourceId: s.value?.sourceId || null, templates: map.getSource(s.source)?.tiles || [], loaded: map.getSource(s.source) ? map.isSourceLoaded(s.source) : false, opacity: map.getLayer(s.layer) ? map.getPaintProperty(s.layer, "raster-opacity") : null, visible: map.getLayer(s.layer) ? map.getLayoutProperty(s.layer, "visibility") : "none" })), layers: map.getStyle().layers.map(l => ({ id: l.id, type: l.type })), attribution: combinedAttribution, center: map.getCenter(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch(), tracks: lastTracks.features.length, nodes: lastGuideNodes.features.length, waypoints: lastWaypoints.features.length, favorites: lastFavorites.features.length }),
   camera: (zoom = 12) => map.jumpTo({ center: [113.3, 23.1], zoom, bearing: 17, pitch: 20 }),
@@ -857,6 +1301,13 @@ listen(async command => {
       case "SetMapSource": setMapSource(payload); break;
       case "SetMarkerDisplay": markerDisplay??=new MarkerDisplay(map,f=>{const p=f.properties;post("MediaThumbnailRequested",{projectId,revision,...(p.guideNodeId?{guideNodeId:p.guideNodeId}:{waypointId:p.waypointId})});});markerDisplay.setMode(payload.mode);break;
       case "SetMapLayerStack": setMapLayerStack(payload);markerDisplay??=new MarkerDisplay(map,f=>{const p=f.properties;post("MediaThumbnailRequested",{projectId,revision,...(p.guideNodeId?{guideNodeId:p.guideNodeId}:{waypointId:p.waypointId})});});markerDisplay.setMode(payload.markerDisplayMode??3); break;
+      case "ThemeEditorMode": if(payload.enabled){themeEditorActive=true;themeEditorSequence=-1;}else finishThemeEditor();break;
+      case "ThemeEditorPreview": applyThemeEditorPreview(payload);break;
+      case "ThemeEditorPatch": {
+        const slot=rasterSlots.find(item=>item.slot===payload.slot);
+        if(themeEditorActive && slot?.editorBase) updateThemePreview(map,slot,payload);
+        break;
+      }
       case "SetOfflineTerrain": startupMapLoad.run("derived", () => setOfflineTerrain(payload)); break;
       case "BeginOfflineRegion": offlineSelection.begin(); break;
       case "CancelOfflineRegion": offlineSelection.cancel(); break;
@@ -879,6 +1330,45 @@ listen(async command => {
         if(gpuContourProbe){gpuContourProbe.configure({...gpuContourProbe.config,contours:false});gpuContourProbe.releaseTiles();}break;
       case "SetKilometerMarks": kilometerMarks??=new KilometerMarks(map);kilometerMarks.set(payload.geoJson);break;
       case "SetTracks": setGeoJson("tracks", payload.geoJson, command); break;
+      case "AppendTracks": setGeoJson("tracks", payload.geoJson, command, true); break;
+      case "PrioritizeTrackLayer":
+        trackDisplay?.prioritize(payload.layer);
+        break;
+      case "SetLocalTrackPreview": {
+        if (payload.order < localTrackPreviewOrder) break;
+        localTrackPreviewOrder = payload.order;
+        localTrackPreviewPopup?.remove();
+        localTrackPreviewPopup = null;
+        const data = Array.isArray(payload.geoJson?.features) ? payload.geoJson : emptyCollection;
+        map.getSource("localTrackPreview")?.setData(data);
+        if (payload.fit && data.features.length) {
+          const bounds = new maplibregl.LngLatBounds();
+          const first = data.features[0].geometry;
+          const anchor = first.type === "Point" ? first.coordinates[0] : first.coordinates[0][0];
+          for (const feature of data.features) {
+            const { type, coordinates } = feature.geometry;
+            for (const point of type === "Point" ? [coordinates] : coordinates)
+              bounds.extend([point[0] + 360 * Math.round((anchor - point[0]) / 360), point[1]]);
+          }
+          if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 17, duration: 350 });
+        }
+        break;
+      }
+      case "SetOsmHikingRoutePreview": {
+        if (payload.order < osmHikingRouteOrder) break;
+        osmHikingRouteOrder = payload.order;
+        const data = Array.isArray(payload.geoJson?.features) ? payload.geoJson : emptyCollection;
+        map.getSource("osmHikingRoutePreview")?.setData(data);
+        if (payload.fit && data.features.length) {
+          const bounds = new maplibregl.LngLatBounds();
+          const anchor = data.features[0].geometry.coordinates[0][0][0];
+          for (const feature of data.features)
+            for (const line of feature.geometry.coordinates)
+              for (const point of line) bounds.extend([point[0] + 360 * Math.round((anchor - point[0]) / 360), point[1]]);
+          if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 48, maxZoom: 17, duration: 350 });
+        }
+        break;
+      }
       case "SetSplitSections":
         if (accepts(command)) lastSplitSections = payload.geoJson || emptyCollection;
         setGeoJson("splitSections", payload.geoJson, command);
@@ -1023,7 +1513,25 @@ listen(async command => {
           if (Number.isFinite(payload.zoom)) options.zoom = payload.zoom;
           if (Number.isFinite(payload.bearing)) options.bearing = payload.bearing;
           if (Number.isFinite(payload.pitch)) options.pitch = terrainRequested&&!payload.restoreTerrainCamera?map.getPitch():payload.pitch;
+          if (options.center && typeof payload.placeName === "string" && payload.placeName) {
+            placeSearchMarker?.remove();
+            const pin = document.createElement("div");
+            pin.className = "place-search-highlight";
+            const name = document.createElement("span");
+            name.textContent = payload.placeName;
+            name.style.cssText = "position:absolute;bottom:12px;left:50%;transform:translateX(-50%);padding:4px 8px;border-radius:5px;background:#173958;color:white;font:bold 14px sans-serif;white-space:nowrap;box-shadow:0 1px 5px #0006";
+            pin.style.cssText = "width:12px;height:12px;border:2px solid white;border-radius:50%;background:#0078d4;box-shadow:0 0 0 3px #0078d480;pointer-events:none";
+            pin.append(name);
+            placeSearchMarker = new maplibregl.Marker({element:pin, anchor:"center"}).setLngLat(options.center).addTo(map);
+            options.padding = {top:0,right:0,bottom:0,left:0};
+          }
           if(startupMapLoad.waiting)map.jumpTo(options);else map.easeTo(options);
+        }
+        break;
+      case "ClearPlaceSearchHighlight":
+        if (accepts(command)) {
+          placeSearchMarker?.remove();
+          placeSearchMarker = null;
         }
         break;
       case "FlyToWaypoint":

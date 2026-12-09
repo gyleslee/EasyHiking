@@ -36,11 +36,21 @@ public readonly record struct MapBounds(double West, double South, double East, 
 {
     public static MapBounds? FromCoordinates(IEnumerable<MapCoordinate> coordinates)
     {
-        var values = coordinates.ToArray();
-        if (values.Length == 0) return null;
-        return new MapBounds(
-            values.Min(point => point.Longitude), values.Min(point => point.Latitude),
-            values.Max(point => point.Longitude), values.Max(point => point.Latitude));
+        using var values = coordinates.GetEnumerator();
+        if (!values.MoveNext()) return null;
+        var west = values.Current.Longitude;
+        var east = west;
+        var south = values.Current.Latitude;
+        var north = south;
+        while (values.MoveNext())
+        {
+            var point = values.Current;
+            west = Math.Min(west, point.Longitude);
+            east = Math.Max(east, point.Longitude);
+            south = Math.Min(south, point.Latitude);
+            north = Math.Max(north, point.Latitude);
+        }
+        return new MapBounds(west, south, east, north);
     }
 }
 

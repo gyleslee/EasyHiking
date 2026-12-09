@@ -7,7 +7,9 @@ namespace HikingGuide.Application.Routing;
 /// <summary>项目外的增量规划会话。不重算已有路由；手绘交接点的吸附随新增段一并撤销。</summary>
 public sealed class RoutePlanService
 {
+    private const double JunctionToleranceMeters = .25;
     private readonly IRoutingProvider _provider;
+    private readonly IRoutingProvider? _golProvider;
     private readonly IGeoDistanceService _distance;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Stack<(RouteControlPoint Point, RouteLeg? Leg, JunctionEdit? Junction)> _redo = new();
@@ -31,16 +33,22 @@ public sealed class RoutePlanService
     public bool CanRedo => _redo.Count > 0;
 
     public RoutePlanService(Guid projectId, RoutePlanningMode mode, IRoutingProvider provider,
-        IGeoDistanceService? distance = null)
+        IGeoDistanceService? distance = null, IRoutingProvider? golProvider = null)
     {
         if (projectId == Guid.Empty) throw new ArgumentException("规划必须属于一个项目。", nameof(projectId));
         _provider = provider;
+        _golProvider = golProvider ?? (mode == RoutePlanningMode.Gol ? provider : null);
         _distance = distance ?? GeoDistanceCalculator.Instance;
         Plan = new RoutePlan
         {
             ProjectId = projectId,
             PlanningMode = mode,
-            CurrentLegMode = mode == RoutePlanningMode.Manual ? RouteLegMode.Manual : RouteLegMode.BRouter,
+            CurrentLegMode = mode switch
+            {
+                RoutePlanningMode.Manual => RouteLegMode.Manual,
+                RoutePlanningMode.Gol => RouteLegMode.Gol,
+                _ => RouteLegMode.BRouter
+            },
             Name = $"规划路线 {DateTime.Today:yyyy-MM-dd}"
         };
     }
@@ -67,10 +75,11 @@ public sealed class RoutePlanService
             if (previous is not null)
             {
                 var mode = Plan.CurrentLegMode;
-                // 控制点是用户点击位置，BRouter端点则可能已吸附到路网。
+                // 控制点是用户点击位置，路由端点则可能已吸附到路网。
                 // 手绘从路由实际终点继续；切回路由时，将手绘终点直接吸附到路网。
-                var start = Plan.PlanningMode == RoutePlanningMode.Mixed && Plan.Legs.Count > 0
-                    ? Plan.Legs[^1].Geometry[^1] : previous.Coordinate;
+                var last = Plan.Legs.LastOrDefault();
+                var start = ((Plan.PlanningMode is RoutePlanningMode.Mixed or RoutePlanningMode.Gol) && last is not null)
+                    ? last.Geometry[^1] : previous.Coordinate;
                 IReadOnlyList<GeoCoordinate> geometry;
                 RouteRequestMetadata? metadata = null;
                 if (mode == RouteLegMode.Manual)
@@ -82,13 +91,17 @@ public sealed class RoutePlanService
                 else
                 {
                     var requestedAt = DateTimeOffset.UtcNow;
-                    var requestStart = Plan.Legs.LastOrDefault()?.Mode == RouteLegMode.BRouter
+                    var requestStart = mode == RouteLegMode.BRouter && last?.Mode == RouteLegMode.BRouter
                         ? previous.Coordinate : start;
-                    var routed = await _provider.RouteFootShortestAsync(requestStart, coordinate,
+                    var provider = mode == RouteLegMode.Gol
+                        ? _golProvider ?? throw new InvalidOperationException("GOL 规划服务未就绪。")
+                        : _provider;
+                    var routed = await provider.RouteFootShortestAsync(requestStart, coordinate,
                         cancellationToken);
                     geometry = routed.Geometry;
                     metadata = new RouteRequestMetadata
                     {
+                        Provider = mode == RouteLegMode.Gol ? "GOL" : "BRouter",
                         Profile = routed.Profile, DatasetId = routed.DatasetId,
                         RequestedStart = requestStart, RequestedEnd = coordinate,
                         RequestTime = requestedAt
@@ -99,10 +112,8 @@ public sealed class RoutePlanService
                 var checkedGeometry = geometry.ToList();
                 foreach (var item in checkedGeometry) item.Validate();
                 GeoCoordinate? alignedStart = null;
-                if (Plan.PlanningMode == RoutePlanningMode.Mixed && Plan.Legs.Count > 0 &&
-                    start != checkedGeometry[0])
+                if (last is not null && start != checkedGeometry[0])
                 {
-                    var last = Plan.Legs[^1];
                     if (last.Mode == RouteLegMode.Manual)
                     {
                         var end = checkedGeometry[0];
@@ -110,7 +121,18 @@ public sealed class RoutePlanService
                         junctionEdit = new(last, previous, last.Geometry[^1], previous.Coordinate,
                             last.DistanceMeters, end, Measure(changed));
                     }
-                    else alignedStart = start;
+                    else if (Plan.PlanningMode == RoutePlanningMode.Mixed &&
+                        last.Mode == RouteLegMode.BRouter && mode == RouteLegMode.BRouter)
+                        alignedStart = start;
+                    else if (last.Mode == RouteLegMode.Gol || mode == RouteLegMode.Gol)
+                    {
+                        // Different datasets can snap to different roads. Use the common
+                        // junction within numerical tolerance and preserve a real gap.
+                        if (_distance.CalculateDistance(start, checkedGeometry[0]) <= JunctionToleranceMeters)
+                            alignedStart = start;
+                        else if (last.Mode == mode)
+                            throw new InvalidOperationException("本段 GOL 路网无法从上一段的终点接续，请在相连的步道上重新选点。");
+                    }
                 }
                 var distance = 0d;
                 for (var index = 1; index < checkedGeometry.Count; index++)
@@ -193,7 +215,7 @@ public sealed class RoutePlanService
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("请填写轨迹名称。", nameof(name));
             var track = new Track { Name = name.Trim(), Description = description,
                 SourceFormat = TrackSourceFormat.RoutePlanner };
-            track.Metadata["RoutingSource"] = Plan.PlanningMode.ToString();
+            track.Metadata["RoutingSource"] = Plan.PlanningMode == RoutePlanningMode.Gol ? "GOL" : Plan.PlanningMode.ToString();
             var provenance = new RouteSegmentProvenance
             {
                 RoutePlanId = Plan.Id, PlanningMode = Plan.PlanningMode,
@@ -214,13 +236,14 @@ public sealed class RoutePlanService
             foreach (var leg in Plan.Legs)
             {
                 if (leg.Geometry.Count < 2) throw new InvalidOperationException("规划分段几何不完整。");
-                var geometry = GetPlannedGeometry(leg).ToList();
+                var planned = GetPlannedGeometry(leg);
+                var geometry = (leg.Mode == RouteLegMode.Manual ? DensifyManual(planned) : planned).ToList();
                 // 规划控制点不是人工拆分边界。连续 Leg 共用一个物理段，仅去掉交界处
                 // 完全重复的端点；不简化、不删除各 Leg 内原有的轨迹点。
                 var continuous = segment?.EndPoint?.Coordinate == geometry[0];
                 if (!continuous)
                 {
-                    // BRouter 可能返回真实不连续的端点，保留物理断点以免虚构连接距离。
+                    // 路由可能返回真实不连续的端点，保留物理断点以免虚构连接距离。
                     // 所有 Part 仍共用一个逻辑分段，项目不会按规划点生成拆分分段。
                     segment = new TrackSegment
                     {
@@ -249,6 +272,28 @@ public sealed class RoutePlanService
     public static IEnumerable<GeoCoordinate> GetPlannedGeometry(RouteLeg leg) =>
         leg.AlignedStartCoordinate is { } start
             ? new[] { start }.Concat(leg.Geometry.Skip(1)) : leg.Geometry;
+
+    private IEnumerable<GeoCoordinate> DensifyManual(IEnumerable<GeoCoordinate> geometry)
+    {
+        const double spacingMeters = 8;
+        GeoCoordinate? previous = null;
+        foreach (var end in geometry)
+        {
+            if (previous is { } start)
+            {
+                var length = _distance.CalculateDistance(start, end);
+                var longitudeDelta = Math.IEEERemainder(end.Longitude - start.Longitude, 360);
+                for (var distance = spacingMeters; distance < length - 1e-6; distance += spacingMeters)
+                {
+                    var fraction = distance / length;
+                    yield return new(start.Latitude + (end.Latitude - start.Latitude) * fraction,
+                        Math.IEEERemainder(start.Longitude + longitudeDelta * fraction, 360));
+                }
+            }
+            yield return end;
+            previous = end;
+        }
+    }
 
     private double Measure(IReadOnlyList<GeoCoordinate> points)
     {

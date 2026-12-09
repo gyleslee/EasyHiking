@@ -9,6 +9,12 @@ using Microsoft.Data.Sqlite;
 namespace HikingGuide.Infrastructure.Maps;
 
 public enum OfflineDownloadState {Preparing,Downloading,Paused,Failed,Packaging,Completed}
+public enum OfflineDownloadFormat { PMTiles, MBTiles, XYZ }
+public static class OfflineDownloadFormats
+{
+    public static string DisplayName(this OfflineDownloadFormat format) =>
+        format == OfflineDownloadFormat.XYZ ? "XYZ 文件夹" : format.ToString();
+}
 public sealed class OfflineDownloadTask
 {
     public Guid Id {get;set;}=Guid.NewGuid();
@@ -27,8 +33,10 @@ public sealed class OfflineDownloadTask
     public string Message {get;set;}="";
     public DateTimeOffset Created {get;set;}=DateTimeOffset.Now;
     public string? PublishedPath {get;set;}
+    public OfflineDownloadFormat Format {get;set;}
+    public string FormatText=>Format.DisplayName();
     public string SourceName=>Source.Name;
-    public string StateText=>State switch{OfflineDownloadState.Preparing=>"准备中",OfflineDownloadState.Downloading=>"下载中",OfflineDownloadState.Paused=>"已暂停",OfflineDownloadState.Failed=>"待重试",OfflineDownloadState.Packaging=>"生成PMTiles",_=>"已完成"};
+    public string StateText=>State switch{OfflineDownloadState.Preparing=>"准备中",OfflineDownloadState.Downloading=>"下载中",OfflineDownloadState.Paused=>"已暂停",OfflineDownloadState.Failed=>"待重试",OfflineDownloadState.Packaging=>"正在生成",_=>"已完成"};
     public string ProgressText=>$"{CompletedTiles:N0}/{PlannedTiles:N0}（失败 {FailedTiles:N0}）（{(PlannedTiles>0?Math.Clamp(CompletedTiles*100d/PlannedTiles,0,100):0):F1}%）";
     public string SizeText=>OfflineMapFormatting.Bytes(DownloadedBytes);
     public string ZoomText=>$"Z{MinZoom}—Z{MaxZoom}";
@@ -85,13 +93,17 @@ public sealed class OfflineMapDownloads(OfflineMapLibrary library,IOfflineMapTil
         var average=bytes.Count>0?bytes.Average():65536;var estimated=(long)Math.Ceiling(coverage.Total*average*1.02)+16384;
         return new(coverage,estimated,bytes.Count,bytes.Count>0?"按少量真实瓦片抽样估算；图片内容差异会影响实际大小，另需约一倍临时空间。":"未取得有效样本，暂按每张64KB粗估；请检查图源后再下载。");
     }
-    public async Task<OfflineDownloadTask> StartAsync(string name,MapSourceDefinition source,OfflineMapRegion region,int min,int max,int concurrency,int interval,CancellationToken token=default)
+    public Task<OfflineDownloadTask> StartAsync(string name,MapSourceDefinition source,OfflineMapRegion region,int min,int max,int concurrency,int interval,CancellationToken token=default)
+        => StartAsync(name,source,region,min,max,concurrency,interval,OfflineDownloadFormat.PMTiles,token);
+
+    public async Task<OfflineDownloadTask> StartAsync(string name,MapSourceDefinition source,OfflineMapRegion region,int min,int max,int concurrency,int interval,OfflineDownloadFormat format,CancellationToken token=default)
     {
         await InitializeAsync().ConfigureAwait(false);Validate(source,region,min,max);if(string.IsNullOrWhiteSpace(name)||name.Trim().Length>120)throw new ArgumentException("离线地图名称不能为空，且不超过120个字符。");
         if(concurrency is <1 or >4||interval is <100 or >10000)throw new ArgumentException("并发数为1至4，请求间隔为100至10000毫秒。");
         var restriction=OfflineMapSourceIdentity.DownloadRestriction(source);if(restriction is not null)throw new ArgumentException(restriction);
         var coverage=await Task.Run(()=>OfflineMapCoverage.Count(region,min,max,token),token).ConfigureAwait(false);if(coverage.Total==0||coverage.Total>OfflineMapCoverage.MaximumDownloadTiles)throw new ArgumentException("下载范围为空或超过200万张瓦片，请缩小范围或降低层级。");
-        var task=new OfflineDownloadTask{Name=name.Trim(),Source=source.DeepCopy(),Region=region,MinZoom=min,MaxZoom=max,Concurrency=concurrency,RequestIntervalMs=interval,PlannedTiles=coverage.Total,State=OfflineDownloadState.Paused};
+        if(!Enum.IsDefined(format))throw new ArgumentOutOfRangeException(nameof(format));
+        var task=new OfflineDownloadTask{Name=name.Trim(),Source=source.DeepCopy(),Region=region,MinZoom=min,MaxZoom=max,Concurrency=concurrency,RequestIntervalMs=interval,PlannedTiles=coverage.Total,State=OfflineDownloadState.Paused,Format=format};
         await _commands.WaitAsync(token).ConfigureAwait(false);
         try{if(IsBusy)throw new InvalidOperationException("已有任务正在运行，请先暂停当前任务。");await SaveTask(task).ConfigureAwait(false);_tasks[task.Id]=task;Launch(task);}
         finally{_commands.Release();}return task;
@@ -176,20 +188,91 @@ public sealed class OfflineMapDownloads(OfflineMapLibrary library,IOfflineMapTil
     }
     private async Task Publish(OfflineDownloadTask task,bool partial,CancellationToken token)
     {
-        task.State=OfflineDownloadState.Packaging;task.Message="正在生成PMTiles文件…";await SaveTask(task).ConfigureAwait(false);Notify(true);
+        task.State=OfflineDownloadState.Packaging;task.Message=$"正在生成 {task.FormatText}…";await SaveTask(task).ConfigureAwait(false);Notify(true);
         var pack=new OfflineMapPack{Id=task.Id,Name=task.Name,SourceName=task.Source.Name,SourceId=task.Source.Id,SourceFingerprint=OfflineMapSourceIdentity.Fingerprint(task.Source),Attribution=task.Source.Attribution??"",Region=task.Region,MinZoom=task.MinZoom,MaxZoom=task.MaxZoom,TileCount=task.CompletedTiles,PlannedTiles=task.PlannedTiles,IsPartial=partial&&task.CompletedTiles<task.PlannedTiles,Created=DateTimeOffset.Now};
-        byte type;await using(var db=OpenDatabase(task)){await db.OpenAsync(token).ConfigureAwait(false);var query=db.CreateCommand();query.CommandText="SELECT DISTINCT type FROM tiles WHERE state=1";var types=new List<byte>();await using var reader=await query.ExecuteReaderAsync(token).ConfigureAwait(false);while(await reader.ReadAsync(token).ConfigureAwait(false))types.Add((byte)reader.GetInt32(0));type=types.Count==1?types[0]:(byte)2;}
-        var normalize=false;await using(var db=OpenDatabase(task)){await db.OpenAsync(token).ConfigureAwait(false);var query=db.CreateCommand();query.CommandText="SELECT COUNT(DISTINCT type) FROM tiles WHERE state=1";normalize=(long)(await query.ExecuteScalarAsync(token).ConfigureAwait(false))!>1;}
-        var sourceDirectory=Path.Combine(library.PacksDirectory,SafeName(task.Source.Name));Directory.CreateDirectory(sourceDirectory);var filename=SafeName(task.Name)+"-"+SafeName(task.Source.Name)+"-"+pack.Created.ToLocalTime().ToString("yyyyMMdd-HHmmssfff")+".pmtiles";var final=Path.Combine(sourceDirectory,filename);library.EnsureManagedFile(final);var temp=Path.Combine(TaskDirectory(task.Id),"building.pmtiles.partial");
-        if(File.Exists(temp))File.Delete(temp);
-        if(new DriveInfo(Path.GetPathRoot(final)!).AvailableFreeSpace<task.DownloadedBytes+32*1024*1024)throw new IOException("磁盘剩余空间不足，已保留下载数据；释放空间后可续传生成。");
-        async IAsyncEnumerable<(long TileId,byte[] Bytes)> Tiles([EnumeratorCancellation] CancellationToken cancellation=default)
-        {await using var db=OpenDatabase(task);await db.OpenAsync(cancellation).ConfigureAwait(false);var query=db.CreateCommand();query.CommandText="SELECT id,bytes FROM tiles WHERE state=1 ORDER BY id";await using var reader=await query.ExecuteReaderAsync(cancellation).ConfigureAwait(false);while(await reader.ReadAsync(cancellation).ConfigureAwait(false)){var bytes=(byte[])reader[1];yield return(reader.GetInt64(0),normalize?fetcher.NormalizePng(bytes):bytes);}}
-        try{await PmTilesArchive.WriteAsync(temp,pack,type,Tiles(token),token).ConfigureAwait(false);token.ThrowIfCancellationRequested();_ = new PmTilesArchive(temp);File.Move(temp,final,false);}
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        byte type;
+        bool normalize;
+        await using (var db = OpenDatabase(task))
+        {
+            await db.OpenAsync(token).ConfigureAwait(false);
+            using var query = db.CreateCommand();
+            query.CommandText = "SELECT MIN(type),MAX(type),MIN(z),MAX(z) FROM tiles WHERE state=1";
+            await using var reader = await query.ExecuteReaderAsync(token).ConfigureAwait(false);
+            if (!await reader.ReadAsync(token).ConfigureAwait(false) || reader.IsDBNull(0))
+                throw new IOException("没有可生成离线地图的瓦片。");
+            normalize = reader.GetInt32(0) != reader.GetInt32(1);
+            type = normalize ? (byte)2 : (byte)reader.GetInt32(0);
+            if (task.Format != OfflineDownloadFormat.PMTiles)
+            {
+                pack.MinZoom = reader.GetInt32(2);
+                pack.MaxZoom = reader.GetInt32(3);
+            }
+        }
+        var extension = task.Format switch
+        {
+            OfflineDownloadFormat.PMTiles => ".pmtiles",
+            OfflineDownloadFormat.MBTiles => ".mbtiles",
+            OfflineDownloadFormat.XYZ => ".xyz",
+            _ => throw new ArgumentOutOfRangeException(nameof(task.Format))
+        };
+        var sourceDirectory = Path.Combine(library.PacksDirectory, SafeName(task.Source.Name));
+        var filename = $"{SafeName(task.Name)}-{SafeName(task.Source.Name)}-{pack.Created.ToLocalTime():yyyyMMdd-HHmmssfff}{extension}";
+        var final = Path.Combine(sourceDirectory, filename);
+        library.EnsureManagedFile(final);
+        Directory.CreateDirectory(sourceDirectory);
+        var temp = Path.Combine(sourceDirectory, $"{task.Id:N}{extension}.partial");
+        var xyz = task.Format == OfflineDownloadFormat.XYZ;
+        OfflineMapLibrary.RemoveOutput(temp, xyz);
+        var overhead = xyz ? task.CompletedTiles * 4096 : task.CompletedTiles * 512;
+        if (new DriveInfo(Path.GetPathRoot(final)!).AvailableFreeSpace < task.DownloadedBytes + overhead + 32 * 1024 * 1024)
+            throw new IOException("磁盘剩余空间不足，已保留下载数据；释放空间后可续传生成。");
+
+        async IAsyncEnumerable<(long Id, OfflineTileAddress Address, byte[] Bytes)> Tiles([EnumeratorCancellation] CancellationToken cancellation=default)
+        {
+            await using var db = OpenDatabase(task);
+            await db.OpenAsync(cancellation).ConfigureAwait(false);
+            using var query = db.CreateCommand();
+            query.CommandText = "SELECT id,z,x,y,bytes FROM tiles WHERE state=1 ORDER BY id";
+            await using var reader = await query.ExecuteReaderAsync(cancellation).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellation).ConfigureAwait(false))
+            {
+                var bytes = (byte[])reader[4];
+                var address = new OfflineTileAddress(reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3));
+                yield return (reader.GetInt64(0), address, normalize ? fetcher.NormalizePng(bytes) : bytes);
+            }
+        }
+
+        async IAsyncEnumerable<(long, byte[])> PmTiles([EnumeratorCancellation] CancellationToken cancellation=default)
+        {
+            await foreach (var tile in Tiles(cancellation).ConfigureAwait(false))
+                yield return (tile.Id, tile.Bytes);
+        }
+
+        try
+        {
+            switch (task.Format)
+            {
+                case OfflineDownloadFormat.PMTiles:
+                    await PmTilesArchive.WriteAsync(temp, pack, type, PmTiles(token), token).ConfigureAwait(false);
+                    _ = new PmTilesArchive(temp);
+                    break;
+                case OfflineDownloadFormat.MBTiles:
+                    await RasterDownloadArchive.WriteMbTilesAsync(temp, pack, type, Tiles(token), token).ConfigureAwait(false);
+                    _ = RasterDownloadArchive.ReadManifest(temp, false);
+                    break;
+                case OfflineDownloadFormat.XYZ:
+                    await RasterDownloadArchive.WriteXyzAsync(temp, pack, type, Tiles(token), token).ConfigureAwait(false);
+                    _ = RasterDownloadArchive.ReadManifest(temp, true);
+                    break;
+            }
+            token.ThrowIfCancellationRequested();
+            if (xyz) Directory.Move(temp, final);
+            else File.Move(temp, final, false);
+        }
+        finally { OfflineMapLibrary.RemoveOutput(temp, xyz); }
         task.PublishedPath=final;
         foreach(var previous in library.Packs.Where(p=>p.Id==task.Id&&p.IsPartial&&p.FilePath!=final).ToArray())
-        {if(File.Exists(previous.FilePath)){library.EnsureManagedFile(previous.FilePath);File.Delete(previous.FilePath);}}
+        {library.EnsureManagedFile(previous.FilePath);OfflineMapLibrary.RemoveOutput(previous.FilePath,previous.Format==OfflineDownloadFormat.XYZ);}
         task.State=partial?OfflineDownloadState.Paused:OfflineDownloadState.Completed;task.Message=partial?"已保存当前部分，可继续补齐；缺失瓦片按原图源加载。":"离线地图已完成，可在地图浏览时优先使用。";await SaveTask(task).ConfigureAwait(false);await library.RefreshAsync().ConfigureAwait(false);
         if(!partial){var dbPath=Path.Combine(TaskDirectory(task.Id),"tiles.sqlite");foreach(var suffix in new[]{"","-wal","-shm"})if(File.Exists(dbPath+suffix))File.Delete(dbPath+suffix);}
     }

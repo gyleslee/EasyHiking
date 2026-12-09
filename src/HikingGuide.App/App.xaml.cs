@@ -82,7 +82,7 @@ public partial class App : System.Windows.Application
         var applicationStartedAt = DateTimeOffset.Now;
         base.OnStartup(e);
 
-        if (e.Args.Any(value => value is "--t10-ui-test" or "--t10-manual-capture" or "--lifecycle-profile" or "--lifecycle-ui-test" or "--china-range-ui-test" or "--installation-ui-test" or "--arcgis-redirect-ui-test"))
+        if (e.Args.Any(value => value is "--t10-ui-test" or "--t10-manual-capture" or "--lifecycle-profile" or "--lifecycle-ui-test" or "--china-range-ui-test" or "--installation-ui-test" or "--arcgis-redirect-ui-test" or "--track-import-stress-test"))
         {
             // 必须在任何设置加载、会话记录或收藏库初始化之前验证真实数据路径。
             var isolatedData = Environment.GetEnvironmentVariable("HIKINGGUIDE_APPDATA_DIR");
@@ -125,6 +125,7 @@ public partial class App : System.Windows.Application
         MapSourceTemplateService = new MapSourceTemplateService();
         GlobalSettingsService = new GlobalSettingsService(dataPaths, _loggingService, MapSourceTemplateService);
         await GlobalSettingsService.LoadAsync();
+        await RefreshMapRegistryAsync(GlobalSettingsService, notify:false);
         _startupTimings["SettingsReadyMs"] = _startupClock.Elapsed.TotalMilliseconds;
         var configuredFunctionRoot = Environment.GetEnvironmentVariable("HIKINGGUIDE_FUNCTION_DATA_ROOT");
         var functionRoot = ApplicationDataPaths.FunctionRootDirectory(AppContext.BaseDirectory, configuredFunctionRoot);
@@ -180,7 +181,7 @@ public partial class App : System.Windows.Application
             activeProjectService,
             mapViewModel,
             _externalMediaDownloadService);
-        _viewModel.ConfigureRouting(BRouterController.Provider);
+        _viewModel.ConfigureRouting(BRouterController.Provider, CreateGolRoutingProvider(dataPaths.RootDirectory));
         var window = new MainWindow(_viewModel);
         MainWindow = window;
         InitializeFavoriteInteractions(mapViewModel);
@@ -294,6 +295,23 @@ public partial class App : System.Windows.Application
             Shutdown(success ? 0 : 1); return;
         }
         var layoutSmoke = Array.FindIndex(e.Args, value => value is "--panel-layout-ui-test" or "--panel-layout-reopen-test");
+        var localTracksSmoke = Array.IndexOf(e.Args, "--local-track-library-test");
+        var trackImportStress = Array.IndexOf(e.Args, "--track-import-stress-test");
+        if (trackImportStress >= 0)
+        {
+            var success = trackImportStress + 2 < e.Args.Length &&
+                await RunTrackImportStressAsync(window, _viewModel, e.Args[trackImportStress + 1], e.Args[trackImportStress + 2]);
+            window.ApproveAutomationClose();
+            Shutdown(success ? 0 : 1);
+            return;
+        }
+        if (localTracksSmoke >= 0 && localTracksSmoke + 1 < e.Args.Length)
+        {
+            var success = await RunLocalTrackLibrarySmokeAsync(window, _viewModel, e.Args[localTracksSmoke + 1]);
+            window.ApproveAutomationClose();
+            Shutdown(success ? 0 : 1);
+            return;
+        }
         if (layoutSmoke >= 0 && layoutSmoke + 1 < e.Args.Length)
         {
             var success = await RunPanelLayoutSmokeAsync(window, e.Args[layoutSmoke + 1], e.Args[layoutSmoke].Contains("reopen"));
@@ -1087,7 +1105,7 @@ public partial class App : System.Windows.Application
             var selectionSurvivesRefresh = refreshedSegmentGroup.IsMultiSelected &&
                 refreshedTrack.IsMultiSelected && _viewModel.SelectedProjectItemCount == 4;
             _viewModel.UndoCommand.Execute(null);
-            var projectPanel = FindVisual<GroupBox>(window, box => Equals(box.Header, "项目与节点"));
+            var projectPanel = window.ProjectContents;
             var emptyAreaMenu = projectPanel?.ContextMenu;
             if (emptyAreaMenu is not null)
             {
@@ -2210,6 +2228,16 @@ public partial class App : System.Windows.Application
     {
         _loggingService?.Information("应用程序退出");
         _viewModel?.Dispose();
+        if (_geoDeskTiles is not null)
+        {
+            try { Task.Run(async () => await _geoDeskTiles.DisposeAsync()).GetAwaiter().GetResult(); }
+            catch (Exception error) { _loggingService?.Error(error, "停止 GeoDesk 查询服务失败"); }
+        }
+        if (MapsforgeTiles is not null)
+        {
+            try { Task.Run(async () => await MapsforgeTiles.DisposeAsync()).GetAwaiter().GetResult(); }
+            catch (Exception error) { _loggingService?.Error(error, "停止 MAP 查询服务失败"); }
+        }
         if (BRouterController is not null)
         {
             try { Task.Run(async () => {if(_offlineDownloads is not null)await _offlineDownloads.StopAsync();if(_osmRoads is not null)await _osmRoads.StopAsync();await BRouterController.DisposeAsync();}).GetAwaiter().GetResult(); }

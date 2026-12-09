@@ -1,6 +1,16 @@
 // 地平线天蓝、天顶稍浅；关闭地面雾化，避免遮淡地图及等高线。
 export const terrainSky = {"horizon-color":"#87CEEB","sky-color":"#B5E2F5","sky-horizon-blend":0.8,
   "fog-color":"#87CEEB","fog-ground-blend":1,"horizon-fog-blend":0,"atmosphere-blend":0};
+
+export const flatMapZoom = 3;
+// 混合投影会拉长球体轮廓，并与球形大气边缘错位。
+export const overviewProjection = {
+  type: ["step", ["zoom"], "vertical-perspective", flatMapZoom, "mercator"]
+};
+export const overviewSky = {
+  "sky-color":"#070d19", "horizon-color":"#070d19",
+  "atmosphere-blend":["step", ["zoom"], 0.8, flatMapZoom, 0]
+};
 // Terrain仅定义几何表面；现有raster/line/circle/symbol层由MapLibre原生贴合。
 export class Terrain3DController {
   constructor(map, post, setEditingLock, programmatic, workChanged=()=>{}) {
@@ -63,9 +73,20 @@ export class Terrain3DController {
   showSky(enabled) {
     // 控制器构造时样式尚未加载；首次收到已就绪地图的设置时再读取。
     if(!this.backgroundCaptured){this.originalBackground=this.map.getPaintProperty("background","background-color");this.backgroundCaptured=true;}
-    this.map.setSky(enabled ? terrainSky : undefined);
-    // 远景尚未绘制的背景与地平线同色，避免灰色带；不补DEM、不改变地形或地图瓦片。
-    this.map.setPaintProperty("background","background-color",enabled?terrainSky["horizon-color"]:this.originalBackground);
+    this.skyEnabled = enabled;
+    this.map.setSky(enabled ? terrainSky : overviewSky);
+    this.paintGround();
+  }
+  setOfflineBase(offline) {
+    if (this.offlineBase === offline) return;
+    this.offlineBase = offline;
+    if (this.backgroundCaptured) this.paintGround();
+  }
+  paintGround() {
+    // Vector maps may leave unclassified land visible between polygons.
+    // That land needs the same neutral ground in 2D and 3D.
+    const color = this.skyEnabled && !this.offlineBase ? terrainSky["horizon-color"] : this.originalBackground;
+    this.map.setPaintProperty("background","background-color",color);
   }
   update(state) {
     if(!Number.isFinite(state.terrainRevision)||state.terrainRevision<this.state.terrainRevision)return;

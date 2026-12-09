@@ -11,4 +11,5 @@ public sealed record GlobalMapLayerStackSettings
     public Guid? Overlay2SourceId { get; init; }
     public bool Overlay2Visible { get; init; }
     public double Overlay2Opacity { get; init; } = .60;
+    public Guid? ConfirmedRepeatedMapsforgeSourceId { get; init; }
 }

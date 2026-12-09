@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using HikingGuide.Application.Logging;
 using HikingGuide.Application.Maps;
 using HikingGuide.Application.Routing;
@@ -32,8 +32,6 @@ public sealed class BRouterController : IAsyncDisposable
     {
         _log = log;
         Paths = paths ?? new BRouterPathProvider();
-        Data = new RoutingDataStore(Paths.RoutingDataDirectory, routeGate: _routeGate,
-            manifestDirectory: Paths.ManifestDirectory);
         var runtime = Environment.GetEnvironmentVariable("HIKINGGUIDE_BROUTER_RUNTIME_DIR");
         if (string.IsNullOrWhiteSpace(runtime))
             runtime = Paths.RuntimeDirectory;
@@ -42,7 +40,9 @@ public sealed class BRouterController : IAsyncDisposable
             java = Path.Combine(runtime, "java", "bin", "java.exe");
         Process = new BRouterProcessService(java,
             Path.Combine(runtime, "brouter-1.7.10-all.jar"),
-            Data.CurrentSegmentsDirectory, Path.Combine(runtime, "profiles2"));
+            Paths.CurrentRoutingDataDirectory, Path.Combine(runtime, "profiles2"));
+        Data = new RoutingDataStore(Paths.RoutingDataDirectory, routeGate: _routeGate,
+            manifestDirectory: Paths.ManifestDirectory, releaseCurrentData: Process.StopAsync);
         Provider = new BRouterProvider(Process,
             () => Data.CurrentManifest?.DatasetId.ToString("N") ?? "unknown",
             routeGate: _routeGate);
@@ -63,6 +63,7 @@ public sealed class BRouterController : IAsyncDisposable
     public async Task InitializeLocalAsync(CancellationToken cancellationToken = default)
     {
         Paths.EnsureWritable();
+        Process.EnsureDataAccess();
         var validator = new BRouterRd5Validator(
             Path.Combine(Paths.RuntimeDirectory, "java", "bin", "java.exe"),
             Path.Combine(Paths.RuntimeDirectory, "brouter-1.7.10-all.jar"));
@@ -95,6 +96,7 @@ public sealed class BRouterController : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         Paths.EnsureWritable();
+        Process.EnsureDataAccess();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         var validator = new BRouterRd5Validator(
             Path.Combine(Paths.RuntimeDirectory, "java", "bin", "java.exe"),
@@ -116,19 +118,29 @@ public sealed class BRouterController : IAsyncDisposable
         RoutingTileSource source, string? chinaHash, CancellationToken cancellationToken)
     {
         Paths.EnsureWritable();
+        Process.EnsureDataAccess();
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         _log.Information($"[RoutingDownload] 开始下载 {tiles.Count} 个官方rd5瓦片，来源={source}");
-        var manifest = await Data.ReplaceAsync(tiles, source, chinaHash, async token =>
+        RoutingDataManifest manifest;
+        try
         {
-            await Process.RestartAsync(token);
-            if (tiles.Any(tile => tile.FileName == "E110_N20.rd5"))
+            manifest = await Data.ReplaceAsync(tiles, source, chinaHash, async token =>
             {
-                // 已通过真实广东 rd5 核对的固定点，仅用于切换后的引擎烟雾测试。
-                var smoke = new BRouterProvider(Process, () => "smoke");
-                await smoke.RouteFootShortestAsync(new GeoCoordinate(23.1382, 113.3270),
-                    new GeoCoordinate(23.1386, 113.3280), token);
-            }
-        }, linked.Token);
+                await Process.RestartAsync(token);
+                if (tiles.Any(tile => tile.FileName == "E110_N20.rd5"))
+                {
+                    // 已通过真实广东 rd5 核对的固定点，仅用于切换后的引擎烟雾测试。
+                    var smoke = new BRouterProvider(Process, () => "smoke");
+                    await smoke.RouteFootShortestAsync(new GeoCoordinate(23.1382, 113.3270),
+                        new GeoCoordinate(23.1386, 113.3280), token);
+                }
+            }, linked.Token);
+        }
+        catch (Exception exception)
+        {
+            _log.Error(exception, "[RoutingDownload] 路由数据更新失败");
+            throw;
+        }
         _log.Information($"[RoutingDownload] 数据集={manifest.DatasetId:N}；瓦片={manifest.TileCount}；字节={manifest.TotalBytes}");
         UpdateCompleted?.Invoke(this, "下载完成并已删除旧数据");
         DatasetChanged?.Invoke(this,EventArgs.Empty);

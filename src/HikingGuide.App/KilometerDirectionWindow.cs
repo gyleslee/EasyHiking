@@ -15,8 +15,8 @@ public sealed class KilometerDirectionRow(TrackSegment segment,bool reversed):IN
     public bool Reversed {get=>_reversed;set{_reversed=value;PropertyChanged?.Invoke(this,new(null));}}
     public GeoCoordinate StartCoordinate=>(Reversed?segment.EndPoint!:segment.StartPoint!).Coordinate;
     public GeoCoordinate EndCoordinate=>(Reversed?segment.StartPoint!:segment.EndPoint!).Coordinate;
-    public string Start=>$"{StartCoordinate.Latitude:F6}, {StartCoordinate.Longitude:F6}";
-    public string End=>$"{EndCoordinate.Latitude:F6}, {EndCoordinate.Longitude:F6}";
+    public string Start=>CoordinateDisplay.Pair(StartCoordinate.Latitude, StartCoordinate.Longitude);
+    public string End=>CoordinateDisplay.Pair(EndCoordinate.Latitude, EndCoordinate.Longitude);
 }
 public sealed class KilometerDirectionWindow:Window
 {

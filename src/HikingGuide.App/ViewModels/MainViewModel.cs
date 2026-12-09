@@ -334,19 +334,23 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
     public void LocateGuideNode(Guid id)
     { if (_mapNodes.TryGetValue(id, out var node)) SelectNavigationNode(node, true); }
     public void QueueGuideAutoSave(HikingProject? project)
+        => QueueGuideAutoSave(project, TimeSpan.FromMilliseconds(1200));
+
+    private void QueueGuideAutoSave(HikingProject? project, TimeSpan delay)
     {
         if (project is null || _applicationClosePending) return;
         if (_guideSaveDebounce.Remove(project.Id, out var old)) old.Cancel();
         var cancellation = new CancellationTokenSource(); _guideSaveDebounce[project.Id] = cancellation;
         var path = _projects.OpenProjects.FirstOrDefault(c => ReferenceEquals(c.Project, project))?.FilePath;
-        var task = SaveGuideAfterPauseAsync(project, path, cancellation); _guideSaveTasks.Add(task);
+        var task = SaveGuideAfterPauseAsync(project, path, cancellation, delay); _guideSaveTasks.Add(task);
         _ = RemoveCompletedGuideSaveAsync(task);
     }
     private async Task RemoveCompletedGuideSaveAsync(Task task)
     { try { await task; } finally { _guideSaveTasks.Remove(task); } }
-    private async Task SaveGuideAfterPauseAsync(HikingProject project, string? path, CancellationTokenSource cancellation)
+    private async Task SaveGuideAfterPauseAsync(HikingProject project, string? path, CancellationTokenSource cancellation,
+        TimeSpan delay)
     {
-        try { await Task.Delay(1200, cancellation.Token); await Task.Run(() => _autoSave.SaveIfDirtyAsync(project, path, cancellation.Token), cancellation.Token); }
+        try { await Task.Delay(delay, cancellation.Token); await Task.Run(() => _autoSave.SaveIfDirtyAsync(project, path, cancellation.Token), cancellation.Token); }
         catch (OperationCanceledException) { }
         catch (Exception error) { _log.Error(error, "攻略数据自动保存失败"); StatusText = "攻略数据自动保存失败，请手动保存项目。"; }
         finally { if (_guideSaveDebounce.TryGetValue(project.Id, out var current) && ReferenceEquals(current, cancellation)) _guideSaveDebounce.Remove(project.Id); cancellation.Dispose(); }
@@ -673,8 +677,8 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                 SelectedProperties.Add(new("时间", FormatRecordedTime(waypoint.Timestamp)));
                 SelectedProperties.Add(new("类型", MarkerTypeNames.Get(waypoint.Type, waypoint.CustomTypeName)));
                 SelectedProperties.Add(new("自定义类型", waypoint.CustomTypeName ?? "—"));
-                SelectedProperties.Add(new("纬度", waypoint.Latitude.ToString("F8", CultureInfo.InvariantCulture)));
-                SelectedProperties.Add(new("经度", waypoint.Longitude.ToString("F8", CultureInfo.InvariantCulture)));
+                SelectedProperties.Add(new("纬度", CoordinateDisplay.Latitude(waypoint.Latitude)));
+                SelectedProperties.Add(new("经度", CoordinateDisplay.Longitude(waypoint.Longitude)));
                 SelectedProperties.Add(new("GPS海拔", waypoint.SourceElevation.HasValue ? $"{waypoint.SourceElevation.Value:F1} m" : "无数据"));
                 SelectedProperties.Add(new("描述", waypoint.Description ?? "—"));
                 if(waypoint.PreferredTrackPosition is { } selectedPosition)
@@ -689,8 +693,8 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                 SelectedProperties.Add(new("类型", MarkerTypeNames.Get(guideNode.Type, guideNode.CustomTypeName)));
                 SelectedProperties.Add(new("自定义类型", guideNode.CustomTypeName ?? "—"));
                 SelectedProperties.Add(new("状态", guideNode.IsOrphaned ? "失联" : "正常"));
-                SelectedProperties.Add(new("原始坐标", $"{guideNode.OriginalCoordinate.Latitude:F8}, {guideNode.OriginalCoordinate.Longitude:F8}"));
-                SelectedProperties.Add(new("吸附坐标", guideNode.SnappedCoordinate is { } snappedCoordinate ? $"{snappedCoordinate.Latitude:F8}, {snappedCoordinate.Longitude:F8}" : "—"));
+                SelectedProperties.Add(new("原始坐标", CoordinateDisplay.Pair(guideNode.OriginalCoordinate.Latitude, guideNode.OriginalCoordinate.Longitude)));
+                SelectedProperties.Add(new("吸附坐标", guideNode.SnappedCoordinate is { } snappedCoordinate ? CoordinateDisplay.Pair(snappedCoordinate.Latitude, snappedCoordinate.Longitude) : "—"));
                 SelectedProperties.Add(new("距起点", guideNode.DistanceFromStart is double distance ? $"{distance / 1000:F2} km" : "—"));
                 SelectedProperties.Add(new("距轨迹", guideNode.DistanceToTrack is double offset ? $"{offset:F1} m" : "—"));
                 SelectedProperties.Add(new("GPS海拔", guideNode.SourceElevation is double altitude ? $"{altitude:F1} m" : "无数据"));
@@ -1077,7 +1081,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                 p.ActiveTrackId = previousActiveTrackId;
                 p.MainGuideTrackId = previousMainTrackId;
             }));
-            RefreshProjectView();
+            RefreshAfterTrackImport(project, plan.GuideNodes.Count == 0 && plan.GuideTrackId == previousMainTrackId);
             StatusText = $"已导入：轨迹 {plan.Tracks.Count} 条，普通标注 {plan.Waypoints.Count} 个，攻略节点 {plan.GuideNodes.Count} 个";
             _log.Information($"[ImportSession] {StatusText}；攻略分段 {project.GuideSegments.Count} 段");
             _dialogs.ShowInformation("导入完成", StatusText);
@@ -1089,6 +1093,9 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         var project = CurrentProject;
         if (project is null) return;
         var active = project.ActiveTrack;
+        var tracks = active is null ? project.Tracks.ToArray() : [active];
+        var gol = CanSearchExportTracks(tracks) ? GetTrackExportGolSources() : [];
+        if (!ChooseTrackPoiOptions(format, active?.Name ?? project.Name, gol.Length > 0, out var options)) return;
         if (format == TrackFileFormat.Kml && project.MediaAttachments.Any(item =>
             project.Waypoints.Any(waypoint => waypoint.Id == item.OwnerId &&
                 (active is null || waypoint.AssociatedTrackId == active.Id)) ||
@@ -1099,31 +1106,32 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         if (path is null) return;
         await RunTrackOperationAsync("正在导出轨迹……", async (progress, token) =>
         {
+            var poi = await ReadTrackExportPoiAsync(options, gol, tracks, progress, token);
             if (format is TrackFileFormat.Kml or TrackFileFormat.Kmz)
             {
                 if (active is not null)
                 {
                     await new ProjectMergedExportService().ExportTrackAsync(project, active, null,
-                        format, path, true, token);
-                    StatusText = $"导出完成：{Path.GetFileName(path)}";
+                        format, path, true, token, poi?.Waypoints);
+                    ReportTrackExport($"导出完成：{Path.GetFileName(path)}", poi);
                     return;
                 }
                 var selection = new MergedExportSelection();
                 foreach (var track in project.Tracks) selection.TrackIds.Add(track.Id);
                 foreach (var waypoint in project.Waypoints) selection.MarkerIds.Add(waypoint.Id);
                 foreach (var node in project.GuideNodes) selection.MarkerIds.Add(node.Id);
-                await new ProjectMergedExportService().ExportAsync(project, selection, format, path, true, token);
-                StatusText = $"导出完成：{Path.GetFileName(path)}";
+                await new ProjectMergedExportService().ExportAsync(project, selection, format, path, true, token, poi?.Waypoints);
+                ReportTrackExport($"导出完成：{Path.GetFileName(path)}", poi);
                 return;
             }
             await Task.Run(() => _trackFiles.ExportAsync(format, new TrackExportRequest
             {
                 DocumentName = project.Name,
-                Tracks = active is null ? project.Tracks.ToArray() : [active],
-                Waypoints = active is null ? project.Waypoints.ToArray() :
-                    project.Waypoints.Where(waypoint => waypoint.AssociatedTrackId == active.Id).ToArray()
+                Tracks = tracks,
+                Waypoints = project.Waypoints.Where(waypoint => active is null || waypoint.AssociatedTrackId == active.Id)
+                    .Concat(poi?.Waypoints ?? []).ToArray()
             }, path, true, progress, token), token);
-            StatusText = $"导出完成：{Path.GetFileName(path)}";
+            ReportTrackExport($"导出完成：{Path.GetFileName(path)}", poi);
         });
     }
 
@@ -1131,18 +1139,20 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
     {
         var project = CurrentProject;
         if (project is null) return;
-        var window = new MergedExportWindow(project) { Owner = System.Windows.Application.Current.MainWindow };
+        var gol = CanSearchExportTracks(project.Tracks) ? GetTrackExportGolSources() : [];
+        var window = new MergedExportWindow(project, gol.Length > 0) { Owner = System.Windows.Application.Current.MainWindow };
         if (window.ShowDialog() != true) return;
         var format = window.Format;
         if (format != TrackFileFormat.Kmz && project.MediaAttachments.Any(item => window.Selection.MarkerIds.Contains(item.OwnerId)))
             _dialogs.ShowWarning("图片格式提示", "GPX/KML格式不会携带项目中的图片文件。如需携带图片，请使用KMZ。");
-        var path = _dialogs.ShowSaveDialog(format, TrackExportNames.FileName(
-            project.Tracks.Where(track => window.Selection.TrackIds.Contains(track.Id)).ToArray(), project.Name));
+        var tracks = project.Tracks.Where(track => window.Selection.TrackIds.Contains(track.Id)).ToArray();
+        var path = _dialogs.ShowSaveDialog(format, TrackExportNames.FileName(tracks, project.Name));
         if (path is null) return;
-        await RunTrackOperationAsync("正在合并导出……", async (_, token) =>
+        await RunTrackOperationAsync("正在合并导出……", async (progress, token) =>
         {
-            await new ProjectMergedExportService().ExportAsync(project, window.Selection, format, path, true, token);
-            StatusText = $"合并导出完成：{Path.GetFileName(path)}";
+            var poi = await ReadTrackExportPoiAsync(window.PoiOptions, gol, tracks, progress, token);
+            await new ProjectMergedExportService().ExportAsync(project, window.Selection, format, path, true, token, poi?.Waypoints);
+            ReportTrackExport($"合并导出完成：{Path.GetFileName(path)}", poi);
         });
     }
 
@@ -1161,25 +1171,13 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         var section = item as SplitSection;
         var track = item as Track ?? project.Tracks.FirstOrDefault(candidate => candidate.Id == section?.TrackId);
         if (track is null || !CanExportTreeTrack(item)) return;
-        var path = _dialogs.ShowSaveDialog(format, section?.Name ?? track.Name ?? "导出轨迹");
+        string name = section?.Name ?? track.Name ?? "导出轨迹";
+        var gol = (section?.GeometryParts ?? track.Segments).Any(part => part.Points.Count >= 2) ? GetTrackExportGolSources() : [];
+        if (!ChooseTrackPoiOptions(format, name, gol.Length > 0, out var options)) return;
+        var path = _dialogs.ShowSaveDialog(format, name);
         if (path is null) return;
-        await RunTrackOperationAsync("正在导出轨迹……", async (progress, token) =>
-        {
-            if (format is TrackFileFormat.Kml or TrackFileFormat.Kmz)
-            {
-                await new ProjectMergedExportService().ExportTrackAsync(project, track, section,
-                    format, path, true, token);
-                StatusText = $"导出完成：{Path.GetFileName(path)}";
-                return;
-            }
-            await Task.Run(() => _trackFiles.ExportAsync(format, new TrackExportRequest
-            {
-                DocumentName = track.Name ?? project.Name,
-                Tracks = [track],
-                Waypoints = project.Waypoints.Where(waypoint => waypoint.AssociatedTrackId == track.Id).ToArray()
-            }, path, true, progress, token), token);
-            StatusText = $"导出完成：{Path.GetFileName(path)}";
-        });
+        await RunTrackOperationAsync("正在导出轨迹……", (progress, token) =>
+            WriteSelectedTrackExportAsync(project, track, section, format, path, gol, options, progress, token));
     }
 
     private void SetActiveTrack(Track? track)
@@ -1779,6 +1777,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             {
                 var itemProject = context.Project;
                 var activeProject = ReferenceEquals(itemProject, project);
+                var waypointsByTrack = itemProject.Waypoints.ToLookup(marker => marker.AssociatedTrackId);
                 var root = new NavigationNode($"{(activeProject ? "● " : "")}{itemProject.Name}{(itemProject.IsDirty ? " *" : "")}",
                     itemProject, isActiveProject: activeProject);
                 root.IsExpanded = activeProject;
@@ -1802,7 +1801,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                                 segmentGroup.Children.Add(new NavigationNode(GuideSegmentDisplayFormatter.Format(itemProject, segment), segment));
                             trackNode.Children.Add(segmentGroup);
                         }
-                        var owned = itemProject.Waypoints.Where(marker => marker.AssociatedTrackId == track.Id).ToArray();
+                        var owned = waypointsByTrack[track.Id].ToArray();
                         var waypointGroup = new NavigationNode($"普通标注（{owned.Length}）");
                         foreach (var marker in owned)
                             waypointGroup.Children.Add(new NavigationNode(marker.Name ?? "未命名标注", marker));
@@ -1816,7 +1815,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                         foreach (var marker in otherOrphans) group.Children.Add(new NavigationNode(marker.Name ?? "未命名攻略节点", marker));
                         root.Children.Add(group);
                     }
-                    var otherUnassociated = itemProject.Waypoints.Where(marker => marker.AssociatedTrackId is null).ToArray();
+                    var otherUnassociated = waypointsByTrack[null].ToArray();
                     if (otherUnassociated.Length > 0)
                     {
                         var group = new NavigationNode($"未关联标注（{otherUnassociated.Length}）");
@@ -1861,7 +1860,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                         }
                         node.Children.Add(segments);
                     }
-                    var owned = project.Waypoints.Where(marker => marker.AssociatedTrackId == track.Id).ToArray();
+                    var owned = waypointsByTrack[track.Id].ToArray();
                     var waypointGroup = new NavigationNode($"普通标注（{owned.Length}）");
                     foreach (var marker in owned)
                     {
@@ -1884,7 +1883,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                     }
                     root.Children.Add(group);
                 }
-                var unassociated = project.Waypoints.Where(marker => marker.AssociatedTrackId is null).ToArray();
+                var unassociated = waypointsByTrack[null].ToArray();
                 if (unassociated.Length > 0)
                 {
                     var group = new NavigationNode($"未关联标注（{unassociated.Length}）");
@@ -2535,12 +2534,6 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         _selectedModel is SplitSection section && _trackEditTrack?.Id == section.TrackId &&
         _trackEditTrack.GetSplitSections().Any(item => item.Id == section.Id);
 
-    private Track? TargetSplitTrack() => CurrentProject?.Tracks.FirstOrDefault(track =>
-        track.Id == _selectedSplitTrackId) ?? CurrentProject?.ActiveTrack ?? _trackEditTrack;
-
-    private bool CanCombineSplitSections() => !IsBusy && CurrentProject is not null &&
-        TargetSplitTrack()?.GetSplitSections().Count >= 2;
-
     private bool CanCombineGeometry() => !IsBusy && !Map.TerrainCoordinateEditingBlocked&&CurrentProject is { } project &&
         (project.Tracks.Count(t => t.Id != project.MainGuideTrackId) >= 2 ||
          project.Tracks.Any(t => t.Id != project.MainGuideTrackId && t.GetSplitSections().Count >= 2)) &&
@@ -2559,64 +2552,6 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             track.GetSplitSections().All(item => item.Id != section.Id))
             return Task.CompletedTask;
         return ApplyTrackEditAsync(operation, token => prepare(project, track, section, token), true);
-    }
-
-    private async Task CreateSplitFromSectionsAsync(bool connect)
-    {
-        var project = CurrentProject;
-        var track = TargetSplitTrack();
-        if (project is null || track is null || track.GetSplitSections().Count < 2) return;
-        var previousSelection = _selectedSplitSectionIds.Where(id =>
-            track.GetSplitSections().Any(section => section.Id == id)).ToArray();
-        var dialog = new TrackMergeWindow(track, connect, previousSelection.ToHashSet(),
-            geometry => _ = Map.FocusObjectAsync(geometry),
-            coordinate => _ = Map.FocusCoordinateAsync(coordinate))
-        { Owner = System.Windows.Application.Current.MainWindow };
-        if (dialog.ShowDialog() != true) return;
-        var sources = dialog.SelectedSplitSources;
-        await RunOperationAsync(connect ? "正在准备连接拆分分段……" : "正在准备合并拆分分段……",
-            async token =>
-            {
-                var plan = await Task.Run(() => _trackEdits.PrepareCombineSplitSections(
-                    project, track.Id, sources, connect, token), token);
-                token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(CurrentProject, project) || !project.Tracks.Contains(track)) return;
-                var impact = $"轨迹长度：{plan.Impact.DistanceBefore / 1000:F2} → " +
-                    $"{plan.Impact.DistanceAfter / 1000:F2} km\n" +
-                    $"受影响攻略节点：{plan.Impact.AffectedGuideNodes}；失联：{plan.Impact.OrphanedGuideNodes}\n" +
-                    string.Join("\n", plan.Warnings) + "\n\n是否应用修改？";
-                if (MessageBox.Show(System.Windows.Application.Current.MainWindow, impact,
-                    connect ? "确认连接拆分分段" : "确认合并拆分分段",
-                    MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-                var oldIds = track.GetSplitSections().Select(section => section.Id).ToHashSet();
-                Guid mergedId = Guid.Empty;
-                _history.Execute(connect ? "连接拆分分段" : "合并拆分分段", () =>
-                {
-                    plan.Apply();
-                    if (mergedId == Guid.Empty)
-                        mergedId = track.GetSplitSections().Select(section => section.Id)
-                            .First(id => !oldIds.Contains(id));
-                    _selectedSplitTrackId = track.Id;
-                    _selectedSplitSectionIds.Clear();
-                    _selectedSplitSectionIds.Add(mergedId);
-                    _selectedNavigationKeys.RemoveWhere(key => key.StartsWith("拆分分段:", StringComparison.Ordinal));
-                    _selectedNavigationKeys.Add($"拆分分段:{mergedId:D}");
-                }, () =>
-                {
-                    plan.Undo();
-                    _selectedSplitTrackId = track.Id;
-                    _selectedSplitSectionIds.Clear();
-                    _selectedSplitSectionIds.UnionWith(sources.Select(source => source.SectionId));
-                    _selectedNavigationKeys.RemoveWhere(key => key.StartsWith("拆分分段:", StringComparison.Ordinal));
-                    foreach (var source in sources) _selectedNavigationKeys.Add($"拆分分段:{source.SectionId:D}");
-                });
-                Map.InvalidateTrack(track.Id);
-                RefreshProjectView();
-                if (_mapNodes.TryGetValue(mergedId, out var selectedNode))
-                    SelectNavigationNode(selectedNode, false);
-                StatusText = connect ? "拆分分段已按面板顺序和方向连接，可撤销。" :
-                    "拆分分段已合并，空间间隙保持空白，可撤销。";
-            });
     }
 
     private Task EditSelectedRangeAsync(bool crop)

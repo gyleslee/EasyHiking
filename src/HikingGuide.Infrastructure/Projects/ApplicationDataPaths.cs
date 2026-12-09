@@ -8,6 +8,9 @@ public sealed class ApplicationDataPaths
     public static bool UsesInstallationDrive(string applicationDirectory) => IsInstalledApplication(applicationDirectory) &&
         File.ReadLines(Path.Combine(Path.GetFullPath(applicationDirectory), InstalledModeMarker))
             .Any(line => line.Trim().Equals("DataMode=InstallDriveCurrentUser", StringComparison.OrdinalIgnoreCase));
+    private static bool IsCandidate(string applicationDirectory) => IsInstalledApplication(applicationDirectory) &&
+        File.ReadLines(Path.Combine(Path.GetFullPath(applicationDirectory), InstalledModeMarker))
+            .Any(line => line.Trim().Equals("ReleaseChannel=G7Candidate", StringComparison.OrdinalIgnoreCase));
     public static string InstallationDriveUserRoot(string applicationDirectory, string localAppDataDirectory)
     {
         var drive=Path.GetPathRoot(Path.GetFullPath(applicationDirectory))!;
@@ -15,11 +18,14 @@ public sealed class ApplicationDataPaths
         var localDrive=Path.GetPathRoot(local)!;
         if(drive.Length!=3||drive[1]!=':'||localDrive.Length!=3||localDrive[1]!=':')
             throw new InvalidOperationException("程序和用户配置须使用本地盘符路径。请将软件安装到本地硬盘目录。");
-        return Path.GetFullPath(Path.Combine(drive,local[localDrive.Length..],"EasyHiking"));
+        return Path.GetFullPath(Path.Combine(drive,local[localDrive.Length..],
+            IsCandidate(applicationDirectory) ? "EasyHiking-G7-Candidate" : "EasyHiking"));
     }
     public static string PreviousInstalledUserRoot(string applicationDirectory)
     {
         var local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if(IsCandidate(applicationDirectory))
+            return InstallationDriveUserRoot(applicationDirectory,local);
         var line=File.ReadLines(Path.Combine(Path.GetFullPath(applicationDirectory),InstalledModeMarker))
             .FirstOrDefault(value=>value.TrimStart().StartsWith("PreviousUserDataDrive=",StringComparison.OrdinalIgnoreCase));
         var drive=line?[(line.IndexOf('=')+1)..].Trim();

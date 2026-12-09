@@ -9,18 +9,124 @@ namespace HikingGuide.Infrastructure.Tests;
 
 public sealed class RoutingDataStoreTests
 {
+    [Fact]
+    public async Task OtherStoreCannotRecoverScanImportOrDownloadDuringAnActiveDownload()
+    {
+        using var root = new TestDirectory();
+        var handler = new TileHandler();
+        using var client = new HttpClient(handler);
+        var owner = new RoutingDataStore(root.PathValue, client);
+        var original = await owner.ReplaceAsync(Tiles(1), RoutingTileSource.ChinaDownload, null, _ => Task.CompletedTask);
+        handler.BlockedName = Tiles(2)[1].FileName;
+        using var cancellation = new CancellationTokenSource();
+        var download = owner.ReplaceAsync(Tiles(2), RoutingTileSource.ChinaDownload, null,
+            _ => Task.CompletedTask, cancellation.Token);
+        await handler.BlockedRequestEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var marker = Path.Combine(owner.StagingDirectory, "active-download.txt");
+        File.WriteAllText(marker, "do not delete");
+        var other = new RoutingDataStore(root.PathValue, client);
+        Assert.Contains("另一个软件窗口", Assert.Throws<IOException>(other.Recover).Message);
+        await Assert.ThrowsAsync<IOException>(() => other.ScanCurrentAsync(new FakeValidator()));
+        await Assert.ThrowsAsync<IOException>(() => other.ImportAsync(CreateImportFiles(root.PathValue, 1), new FakeValidator(), _ => Task.CompletedTask));
+        await Assert.ThrowsAsync<IOException>(() => other.ReplaceAsync(Tiles(1), RoutingTileSource.ChinaDownload, null, _ => Task.CompletedTask));
+        Assert.Equal("do not delete", File.ReadAllText(marker));
+        Assert.Equal(original.DatasetId, other.CurrentManifest!.DatasetId);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => download);
+        other.Recover(); // OS lease was released even when cancelled.
+        Assert.Equal(original.DatasetId, other.CurrentManifest!.DatasetId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Switch_ReleasesEngineBeforeRename_AndBeforeRollback(bool failHealthCheck)
+    {
+        using var root = new TestDirectory();
+        using var client = new HttpClient(new TileHandler());
+        using var routeGate = new SemaphoreSlim(1, 1);
+        var initial = new RoutingDataStore(root.PathValue, client);
+        var original = await initial.ReplaceAsync(Tiles(1), RoutingTileSource.ChinaDownload,
+            null, _ => Task.CompletedTask);
+        var oldHash = HashCurrent(initial.CurrentSegmentsDirectory);
+        FileStream? engineHandle = File.OpenRead(Directory.GetFiles(initial.CurrentSegmentsDirectory, "*.rd5")[0]);
+        var releases = 0;
+        var starts = 0;
+        var store = new RoutingDataStore(root.PathValue, client, routeGate,
+            releaseCurrentData: () =>
+            {
+                Assert.Equal(0, routeGate.CurrentCount);
+                Assert.True(File.Exists(Path.Combine(root.PathValue, "staging", "routing-data-manifest.json")) || releases > 0);
+                engineHandle?.Dispose(); engineHandle = null;
+                releases++;
+                return Task.CompletedTask;
+            });
+        async Task Restart(CancellationToken token)
+        {
+            Assert.Equal(0, routeGate.CurrentCount);
+            Assert.Null(engineHandle);
+            engineHandle = File.OpenRead(Directory.GetFiles(store.CurrentSegmentsDirectory, "*.rd5")[0]);
+            if (++starts == 1 && failHealthCheck) throw new InvalidOperationException("health failure");
+            await Task.CompletedTask;
+        }
+        try
+        {
+            if (failHealthCheck)
+            {
+                await Assert.ThrowsAsync<InvalidOperationException>(() => store.ReplaceAsync(Tiles(2),
+                    RoutingTileSource.ChinaDownload, null, Restart));
+                Assert.Equal(original.DatasetId, store.CurrentManifest!.DatasetId);
+                Assert.Equal(oldHash, HashCurrent(store.CurrentSegmentsDirectory));
+                Assert.Equal(2, releases);
+                Assert.Equal(2, starts);
+            }
+            else
+            {
+                await store.ReplaceAsync(Tiles(2), RoutingTileSource.ChinaDownload, null, Restart);
+                Assert.Equal(2, store.CurrentManifest!.TileCount);
+                Assert.Equal(1, releases);
+            }
+            Assert.Equal(1, routeGate.CurrentCount);
+            Assert.False(Directory.Exists(Path.Combine(root.PathValue, "old")));
+        }
+        finally { engineHandle?.Dispose(); }
+    }
+
+    [Fact]
+    public async Task Import_ReleasesCurrentEngineBeforeCommit()
+    {
+        using var root = new TestDirectory();
+        var first = new RoutingDataStore(root.PathValue);
+        await first.ImportAsync(CreateImportFiles(root.PathValue, 1), new FakeValidator(), _ => Task.CompletedTask);
+        using var engineHandle = File.OpenRead(Directory.GetFiles(first.CurrentSegmentsDirectory, "*.rd5")[0]);
+        var released = false;
+        var store = new RoutingDataStore(root.PathValue, releaseCurrentData: () =>
+        {
+            engineHandle.Dispose(); released = true; return Task.CompletedTask;
+        });
+        var result = await store.ImportAsync(CreateImportFiles(root.PathValue, 1, 1), new FakeValidator(), _ =>
+        {
+            Assert.True(released); return Task.CompletedTask;
+        });
+        Assert.Equal(2, result.Manifest.TileCount);
+    }
+
     private sealed class TileHandler : HttpMessageHandler
     {
         public int RequestCount { get; private set; }
         public string? FailingName { get; set; }
         public string? BlockedName { get; set; }
+        public TaskCompletionSource BlockedRequestEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
             RequestCount++;
             var name = Path.GetFileName(request.RequestUri!.LocalPath);
             if (name == BlockedName && request.Method == HttpMethod.Get)
+            {
+                BlockedRequestEntered.TrySetResult();
                 await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            }
             if (name == FailingName)
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
             return new HttpResponseMessage(HttpStatusCode.OK)

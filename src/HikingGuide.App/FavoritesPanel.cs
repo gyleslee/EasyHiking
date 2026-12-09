@@ -21,7 +21,8 @@ public sealed partial class FavoritesPanel : UserControl
     public sealed record FavoriteRow(FavoritePoint Point, string Collection, int ImageCount)
     {
         public string Name => Point.Name; public double? Elevation => Point.ElevationMeters;
-        public double Latitude => Point.Latitude; public double Longitude => Point.Longitude; public DateTimeOffset ModifiedAt => Point.ModifiedAt;
+        public double Latitude => Point.Latitude; public double Longitude => Point.Longitude;
+        public string LatitudeDisplay => CoordinateDisplay.Latitude(Point.Latitude); public string LongitudeDisplay => CoordinateDisplay.Longitude(Point.Longitude); public DateTimeOffset ModifiedAt => Point.ModifiedAt;
     }
     private readonly bool _manager;
     private readonly ComboBox _collectionsBox = new()
@@ -96,7 +97,7 @@ public sealed partial class FavoritesPanel : UserControl
         if (manager)
         {
             var body = new DockPanel(); DockPanel.SetDock(_managerCollections, Dock.Left); body.Children.Add(_managerCollections); body.Children.Add(_grid); root.Children.Add(body);
-            foreach (var (name, property) in new[] { ("名称", "Name"), ("收藏夹", "Collection"), ("海拔（米）", "Elevation"), ("纬度", "Latitude"), ("经度", "Longitude"), ("图片数", "ImageCount"), ("修改时间", "ModifiedAt") })
+            foreach (var (name, property) in new[] { ("名称", "Name"), ("收藏夹", "Collection"), ("海拔（米）", "Elevation"), ("纬度", "LatitudeDisplay"), ("经度", "LongitudeDisplay"), ("图片数", "ImageCount"), ("修改时间", "ModifiedAt") })
                 _grid.Columns.Add(new DataGridTextColumn { Header = name, Binding = new Binding(property) });
             _grid.MouseDoubleClick += async (_, _) => await Guard(EditSelectedAsync);
             _managerCollections.SelectionChanged += async (_, _) => { if (_refreshing || _managerCollections.SelectedItem is not CollectionChoice choice) return;
@@ -177,10 +178,11 @@ public sealed partial class FavoritesPanel : UserControl
     public void OpenManager()
     { CloseHover(); new Window { Owner = OwnerWindow, Title = "收藏点管理器", Width = 1050, Height = 700, MinWidth = 750, MinHeight = 450, Content = new FavoritesPanel(true), WindowStartupLocation = WindowStartupLocation.CenterOwner }.Show(); }
     private IReadOnlyList<FavoritePoint> Selected() => _manager ? _grid.SelectedItems.Cast<FavoriteRow>().Select(r => r.Point).ToArray() : _list.SelectedItems.Cast<FavoritePoint>().ToArray();
-    public async Task AddAsync(GeoCoordinate coordinate)
+    public async Task AddAsync(GeoCoordinate coordinate, string? name = null)
     {
         var point = new FavoritePoint { CollectionId = string.IsNullOrWhiteSpace(_search.Text) ? SelectedCollectionId ?? FavoriteDefaults.UnclassifiedId : FavoriteDefaults.UnclassifiedId,
             Latitude = coordinate.Latitude, Longitude = coordinate.Longitude };
+        if (!string.IsNullOrWhiteSpace(name)) point = point with { Name = name };
         await EditAsync(point);
     }
     public async Task EditByIdAsync(Guid id) { Host.FavoriteMover.CancelPending(id); if (Map is not null) await Map.SendFavoriteCommandAsync("CloseFavoritePopup"); var details = await Repository.GetAsync(id) ?? throw new ArgumentException("收藏点不存在。"); Host.FavoriteSelection.SelectFavorite(details.Point); Host.NotifyFavoritesChanged(); await EditAsync(details.Point, details); }
@@ -346,7 +348,7 @@ public sealed partial class FavoritesPanel : UserControl
             var details = await Repository.GetAsync(point.Id, request.Token); if (details is null || !controller.Matches(point.Id, item, request.Generation)) return;
             var card = new StackPanel { MaxWidth = 280 }; card.Children.Add(new TextBlock { Text = point.Name, FontWeight = FontWeights.Bold });
             card.Children.Add(new TextBlock { Text = point.Description.Length > 500 ? point.Description[..500] + "……" : point.Description, TextWrapping = TextWrapping.Wrap, MaxHeight = 120 });
-            card.Children.Add(new TextBlock { Text = $"海拔：{(point.ElevationMeters is double h ? h.ToString("F2") + "米" : "无数据")}\n纬度：{point.Latitude:F6}\n经度：{point.Longitude:F6}" });
+            card.Children.Add(new TextBlock { Text = $"海拔：{(point.ElevationMeters is double h ? h.ToString("F2") + "米" : "无数据")}\n坐标：{CoordinateDisplay.Pair(point.Latitude, point.Longitude)}" });
             if (details.Blobs.FirstOrDefault() is { } blob) card.Children.Add(new Image { Source = await FavoriteImageService.ThumbnailAsync(Repository, blob), MaxHeight = 150, MaxWidth = 240 });
             if (details.Attachments.Count > 1) card.Children.Add(new TextBlock { Text = $"共{details.Attachments.Count}张图片" });
             if (details.Attachments.Any(a => a.OnlineOnly)) card.Children.Add(new TextBlock { Text = "包含仅在线网络图片" });

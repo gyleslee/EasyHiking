@@ -1,0 +1,109 @@
+<UserControl x:Class="HikingGuide.App.PlaceSearchPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <DockPanel Margin="8">
+        <StackPanel DockPanel.Dock="Top">
+            <ComboBox x:Name="SearchKind" SelectedIndex="0" Margin="0,0,0,6"
+                      SelectionChanged="OnSearchKindChanged" AutomationProperties.Name="搜索方式">
+                <ComboBoxItem Content="关键词搜索"/>
+                <ComboBoxItem Content="沿途地物"/>
+                <ComboBoxItem Content="周边探索"/>
+            </ComboBox>
+            <StackPanel x:Name="KeywordOptions">
+            <ComboBox x:Name="SearchSource" SelectedIndex="0" Margin="0,0,0,6" AutomationProperties.Name="搜索来源">
+                <ComboBoxItem Content="已挂载的 GOL（离线）"/>
+                <ComboBoxItem Content="Photon（在线）"/>
+            </ComboBox>
+            <ComboBox x:Name="SearchMode" SelectedIndex="0" Margin="0,0,0,6" AutomationProperties.Name="匹配模式">
+                <ComboBoxItem Content="模糊匹配"/>
+                <ComboBoxItem Content="精准匹配（完整名称）"/>
+            </ComboBox>
+            <TextBlock Text="地点名称或地址" Margin="0,0,0,4" />
+            <DockPanel>
+                <TextBox x:Name="Query" AutomationProperties.Name="地点名称或地址"
+                         MaxLength="120" KeyDown="OnQueryKeyDown" VerticalContentAlignment="Center"/>
+            </DockPanel>
+            <UniformGrid Columns="2" Margin="0,6,0,0">
+                <ComboBox x:Name="ProvinceFilter" Margin="0,0,3,0" AutomationProperties.Name="按省筛选" SelectionChanged="OnRegionChanged"/>
+                <ComboBox x:Name="CityFilter" Margin="3,0,0,0" AutomationProperties.Name="按市筛选" SelectionChanged="OnRegionChanged"/>
+            </UniformGrid>
+            </StackPanel>
+            <StackPanel x:Name="SpatialOptions" Visibility="Collapsed">
+                <ComboBox x:Name="TrackChoice" DisplayMemberPath="Name" AutomationProperties.Name="沿途搜索轨迹" Margin="0,0,0,4"/>
+                <TextBlock x:Name="CenterText" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="55"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="RadiusLabel" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,5,0"/>
+                    <ComboBox x:Name="RadiusChoice" Grid.Column="1" IsEditable="True" IsTextSearchEnabled="False" AutomationProperties.Name="距离（米）"/>
+                </Grid>
+                <Expander Header="地物类别" AutomationProperties.Name="地物类别（可多选）" Margin="0,0,0,4">
+                    <WrapPanel x:Name="Categories"/>
+                </Expander>
+            </StackPanel>
+            <DockPanel>
+                <Button x:Name="SearchButton" DockPanel.Dock="Right" Content="搜索"
+                        Click="OnSearch" Padding="7,3" Margin="5,0,0,0"/>
+                <ComboBox x:Name="SpatialSort" Visibility="Collapsed" SelectedIndex="0"
+                          AutomationProperties.Name="结果排序" SelectionChanged="OnRegionChanged">
+                    <ComboBoxItem Content="默认顺序"/>
+                    <ComboBoxItem Content="按直线距离"/>
+                    <ComboBoxItem Content="按类别"/>
+                    <ComboBoxItem Content="按名称"/>
+                </ComboBox>
+            </DockPanel>
+            <TextBlock x:Name="Status" Text="输入部分地名即可搜索。" TextWrapping="Wrap" Margin="0,6"/>
+        </StackPanel>
+        <TextBlock DockPanel.Dock="Bottom" Text="地点数据：© OpenStreetMap contributors；在线服务：Photon"
+                   TextWrapping="Wrap" FontSize="11" Margin="0,6,0,0" />
+        <DockPanel>
+            <Expander x:Name="SpatialDetails" DockPanel.Dock="Bottom" Header="所选地物的 OSM 属性" Visibility="Collapsed" Margin="0,5,0,4">
+                <TextBox x:Name="FeatureTags" IsReadOnly="True" TextWrapping="Wrap" MaxHeight="160" VerticalScrollBarVisibility="Auto"/>
+            </Expander>
+            <StackPanel x:Name="SearchHistory" DockPanel.Dock="Bottom">
+                <DockPanel Margin="0,8,0,4">
+                    <Button x:Name="ClearButton" DockPanel.Dock="Right" Content="清空" Click="OnClearHistory" Padding="5,1"/>
+                    <TextBlock Text="最近搜索" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                </DockPanel>
+                <ScrollViewer MaxHeight="120" VerticalScrollBarVisibility="Auto">
+                    <ItemsControl x:Name="History">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Content="{Binding}" Click="OnHistory" Margin="0,0,0,3"
+                                        Padding="5,2" HorizontalContentAlignment="Left"/>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </StackPanel>
+            <ListBox x:Name="Results" BorderThickness="0" ScrollViewer.CanContentScroll="True"
+                         VirtualizingPanel.VirtualizationMode="Recycling" HorizontalContentAlignment="Stretch"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Button Click="OnLocate" HorizontalContentAlignment="Stretch" Margin="0,0,0,4" Padding="5">
+                                <Button.ContextMenu>
+                                    <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                        <MenuItem Header="复制为收藏点" Click="OnCopyFavorite"/>
+                                        <MenuItem Header="复制经纬度" Click="OnCopyCoordinate"/>
+                                        <MenuItem Header="在此添加 GPX 航点" Click="OnAddWaypoint"/>
+                                    </ContextMenu>
+                                </Button.ContextMenu>
+                                <StackPanel>
+                                    <TextBlock Text="{Binding Name}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Parent}" TextWrapping="Wrap" Opacity=".75"/>
+                                    <WrapPanel Visibility="{Binding MetricsVisibility}" Margin="0,2,0,0">
+                                        <TextBlock Text="{Binding AlongMetric}" Visibility="{Binding AlongVisibility}"
+                                                   Foreground="#254D75" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                                        <TextBlock Text="{Binding DistanceMetric}" Foreground="#254D75" FontWeight="SemiBold"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Button>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+            </ListBox>
+        </DockPanel>
+    </DockPanel>
+</UserControl>

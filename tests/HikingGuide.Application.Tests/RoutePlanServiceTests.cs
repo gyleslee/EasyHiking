@@ -31,6 +31,68 @@ public sealed class RoutePlanServiceTests
             string.Join(';', leg.Geometry.Select(p => $"{p.Latitude:R},{p.Longitude:R}")))));
 
     [Fact]
+    public async Task Mixed_GolRoutesOnlyItsLegs_AndPreservesDifferentNetworkJunctions()
+    {
+        var brouter = new FakeProvider();
+        var gol = new OffsetGolProvider();
+        var service = new RoutePlanService(Guid.NewGuid(), RoutePlanningMode.Mixed, brouter, golProvider: gol);
+        await service.AddPointAsync(new(23, 113));
+        var first = (await service.AddPointAsync(new(23, 113.001)))!;
+
+        service.SetNextLegMode(RouteLegMode.Gol);
+        var second = (await service.AddPointAsync(new(23, 113.003)))!;
+        Assert.Equal(first.Geometry[^1], gol.RequestedStart);
+        Assert.Equal("GOL", second.BRouterRequestMetadata?.Provider);
+        Assert.Null(second.AlignedStartCoordinate);
+        var extension = service.BuildTrack("两份路网");
+        Assert.Equal(2, extension.Segments.Count);
+        var original = new Track { Name = "原轨迹", Segments = [new()
+        {
+            Points = [new() { Latitude = 23, Longitude = 112.999 }, new() { Latitude = 23, Longitude = 113 }]
+        }] };
+        original.RecalculateDistances();
+        var project = new HikingProject();
+        project.AddTrack(original, false);
+        var append = new TrackEditService().PrepareAppend(project, original, extension);
+        append.Apply();
+        Assert.Equal(2, original.Segments.Count);
+        Assert.Equal(second.Geometry[0], original.Segments[1].StartPoint?.Coordinate);
+        append.Undo();
+        Assert.Single(original.Segments);
+
+        service.SetNextLegMode(RouteLegMode.Manual);
+        var manual = (await service.AddPointAsync(new(23, 113.004)))!;
+        Assert.Equal(second.Geometry[^1], manual.Geometry[0]);
+        var drawnEnd = manual.Geometry[^1];
+        service.SetNextLegMode(RouteLegMode.Gol);
+        var last = (await service.AddPointAsync(new(23, 113.005)))!;
+        Assert.Equal(last.Geometry[0], manual.Geometry[^1]);
+        Assert.True(service.UndoLastPoint());
+        Assert.Equal(drawnEnd, manual.Geometry[^1]);
+        Assert.True(service.RedoLastPoint());
+        Assert.Equal(last.Geometry[0], manual.Geometry[^1]);
+        service.SetNextLegMode(RouteLegMode.BRouter);
+        Assert.Equal(last.Geometry[^1], (await service.AddPointAsync(new(23, 113.006)))!.Geometry[0]);
+        Assert.Equal(2, brouter.Calls);
+        Assert.Equal(2, gol.Calls);
+    }
+
+    private sealed class OffsetGolProvider : IRoutingProvider
+    {
+        public GeoCoordinate RequestedStart { get; private set; }
+        public int Calls { get; private set; }
+
+        public Task<RoutingResult> RouteFootShortestAsync(GeoCoordinate start, GeoCoordinate end,
+            CancellationToken cancellationToken = default)
+        {
+            RequestedStart = start;
+            Calls++;
+            return Task.FromResult(new RoutingResult(
+                [new(start.Latitude + .0001, start.Longitude), end], "foot-shortest", "gol"));
+        }
+    }
+
+    [Fact]
     public async Task Mixed_AddsOnlyNewLeg_AndRedoPreservesOriginalGeometry()
     {
         var provider = new FakeProvider();

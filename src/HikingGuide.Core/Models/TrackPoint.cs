@@ -13,6 +13,10 @@ public sealed class TrackPoint
 
     public double? SourceElevation { get; set; }
 
+    /// <summary>写入轨迹高程的数值取自 DEM 采样。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool SourceElevationFromDem { get; set; }
+
     public double? DemElevation { get; set; }
 
     /// <summary>本点由项目内轨迹编辑创建，而不是来源文件中的记录。</summary>

@@ -32,7 +32,7 @@ export function visibleTrackChunks(features,bounds) {
   return features.filter(f=>{const b=f.__displayBounds;return !b||b[2]>=bounds.west-dx&&b[0]<=bounds.east+dx&&b[3]>=bounds.south-dy&&b[1]<=bounds.north+dy;});
 }
 export class TrackScene {
-  constructor(map){this.map=map;this.features=[];this.generation=0;this.key="";this.timer=null;this.arrowRuns=new WeakMap();
+  constructor(map){this.map=map;this.features=[];this.shown=[];this.layoutKey="";this.timer=null;this.arrowRuns=new WeakMap();
     map.on("moveend",()=>{clearTimeout(this.timer);this.timer=setTimeout(()=>this.refresh(),80);});
     map.on("zoom",()=>this.updateArrows());map.on("moveend",()=>this.updateArrows());
   }
@@ -42,7 +42,28 @@ export class TrackScene {
     for(const f of this.features)f.properties.arrowTone=trackArrowTone({...f.properties,guideVisible:false});
     this.arrowSelectionKey=null;this.updateArrows();this.setArrowSelection(this.arrowSelection);
   }
-  set(data){this.features=data?.features||[];this.generation++;for(const f of this.features){f.properties={...f.properties,arrowTone:trackArrowTone(this.displayStyles?{...f.properties,guideVisible:false}:f.properties||{})};let w=Infinity,s=Infinity,e=-Infinity,n=-Infinity;for(const line of f.geometry?.coordinates||[])for(const p of line){w=Math.min(w,p[0]);e=Math.max(e,p[0]);s=Math.min(s,p[1]);n=Math.max(n,p[1]);}f.__displayBounds=[w,s,e,n];}this.refresh();this.updateArrows();this.setArrowSelection(this.arrowSelection);}
+  set(data, append = false) {
+    const features = data?.features || [];
+    for (const feature of features) {
+      const properties = feature.properties;
+      properties.arrowTone = trackArrowTone(this.displayStyles ? { ...properties, guideVisible: false } : properties);
+      let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
+      for (const line of feature.geometry.coordinates) for (const [lon, lat] of line) {
+        west = Math.min(west, lon); east = Math.max(east, lon);
+        south = Math.min(south, lat); north = Math.max(north, lat);
+      }
+      feature.__displayBounds = [west, south, east, north];
+    }
+    if (append) {
+      const updated = new Set(features.map(feature => feature.properties.trackId));
+      this.features = [...this.features.filter(feature => !updated.has(feature.properties.trackId)), ...features];
+    } else {
+      this.features = features;
+    }
+    this.refresh();
+    this.updateArrows();
+    this.setArrowSelection(this.arrowSelection);
+  }
   setArrowSelection(selection={}) {
     this.arrowSelection=selection;
     let expression=trackArrowPattern(selection);
@@ -56,7 +77,10 @@ export class TrackScene {
   }
   refresh(){let b;try{const v=this.map.getBounds();b={west:v.getWest(),east:v.getEast(),south:v.getSouth(),north:v.getNorth()};}catch{return;}
     const shown=visibleTrackChunks(this.features,b),zoom=this.map.getZoom(),spacing=trackArrowSpacingPixels(zoom,this.map.getPitch()),layoutKey=zoom.toFixed(3)+":"+spacing;
-    const key=this.generation+":"+layoutKey+":"+shown.map(f=>f.properties.chunkId).join("|");if(key===this.key)return;this.key=key;
+    if (this.layoutKey === layoutKey && shown.length === this.shown.length &&
+        shown.every((feature, index) => feature === this.shown[index])) return;
+    this.layoutKey = layoutKey;
+    this.shown = shown;
     const prepared=shown.flatMap(f=>{let saved=this.arrowRuns.get(f);if(saved?.key!==layoutKey){saved={key:layoutKey,runs:prepareTrackArrowRuns(f,zoom,{...trackArrowLayoutProfile,spacingPixels:spacing})};this.arrowRuns.set(f,saved);}return saved.runs;});
     this.map.getSource("tracks")?.setData({type:"FeatureCollection",features:prepared});
   }

@@ -93,6 +93,7 @@ public sealed class TrackMergeService
                     {
                         Latitude = point.Latitude, Longitude = point.Longitude,
                         SourceElevation = point.SourceElevation, DemElevation = point.DemElevation,
+                        SourceElevationFromDem = point.SourceElevationFromDem,
                         Timestamp = point.Timestamp, IsCoordinateEdited = point.IsCoordinateEdited,
                         IsInsertedByEditor = point.IsInsertedByEditor,
                         OriginalAttributes = new Dictionary<string, string?>(point.OriginalAttributes)

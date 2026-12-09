@@ -20,7 +20,14 @@ public partial class OfflineMapDownloadPanel:UserControl
     private int _previousTaskCount;
     private App App=>(App)System.Windows.Application.Current;
     private MainViewModel Main=>((MainWindow)App.MainWindow).DataContext as MainViewModel??throw new InvalidOperationException("主界面未就绪。");
-    public OfflineMapDownloadPanel(){InitializeComponent();Loaded+=OnLoaded;Unloaded+=(_,_)=>Unsubscribe();}
+    public OfflineMapDownloadPanel()
+    {
+        InitializeComponent();
+        FormatBox.ItemsSource = Enum.GetValues<OfflineDownloadFormat>().Select(format => new { Format = format, Name = format.DisplayName() });
+        FormatBox.SelectedValue = OfflineDownloadFormat.PMTiles;
+        Loaded += OnLoaded;
+        Unloaded += (_, _) => Unsubscribe();
+    }
     public void Initialize(IGlobalSettingsService settings)
     {_settings=settings;_loading=true;SourceBox.ItemsSource=settings.Current.MapSources.Where(s=>s.Enabled&&OfflineMapSourceIdentity.DownloadRestriction(s) is null).Select(s=>s.DeepCopy()).ToArray();SourceBox.SelectedItem=((IEnumerable<MapSourceDefinition>)SourceBox.ItemsSource).FirstOrDefault(s=>s.Id==settings.Current.MapLayerStack?.BaseSourceId)??((IEnumerable<MapSourceDefinition>)SourceBox.ItemsSource).FirstOrDefault();ConcurrencyBox.ItemsSource=new[]{1,2,3,4};ConcurrencyBox.SelectedItem=2;_loading=false;_sourceSignature=System.Text.Json.JsonSerializer.Serialize(settings.Current.MapSources.Where(s=>s.Enabled&&OfflineMapSourceIdentity.DownloadRestriction(s) is null));LoadZooms();}
     private async void OnLoaded(object sender,RoutedEventArgs e)
@@ -60,20 +67,35 @@ public partial class OfflineMapDownloadPanel:UserControl
     }
     private async void OnStart(object sender,RoutedEventArgs e)
     {
-        try{if(_estimate is null)throw new ArgumentException("请先预估下载大小。");var input=ReadInput();if(!int.TryParse(IntervalBox.Text,out var interval)||ConcurrencyBox.SelectedItem is not int concurrency)throw new ArgumentException("请输入有效的并发数及请求间隔。");if(new DriveInfo(Path.GetPathRoot(App.OfflineMaps.RootDirectory)!).AvailableFreeSpace<_estimate.EstimatedBytes*2+64*1024*1024)throw new IOException("磁盘空间不足，请缩小下载范围或降低最大层级。");var task=await App.OfflineDownloads.StartAsync(MapNameBox.Text,input.Source,input.Region,input.Min,input.Max,concurrency,interval);StatusText.Text="任务已在后台启动，可关闭地图管理窗口继续使用软件。";RefreshLists();TasksGrid.SelectedItem=task;}
+        try
+        {
+            if (_estimate is null) throw new ArgumentException("请先预估下载大小。");
+            var input = ReadInput();
+            if (!int.TryParse(IntervalBox.Text, out var interval) || ConcurrencyBox.SelectedItem is not int concurrency)
+                throw new ArgumentException("请输入有效的并发数及请求间隔。");
+            if (FormatBox.SelectedValue is not OfflineDownloadFormat format)
+                throw new ArgumentException("请选择输出格式。");
+            var outputOverhead = _estimate.Coverage.Total * (format == OfflineDownloadFormat.XYZ ? 4096 : 512);
+            if (new DriveInfo(Path.GetPathRoot(App.OfflineMaps.RootDirectory)!).AvailableFreeSpace < _estimate.EstimatedBytes * 2 + outputOverhead + 64 * 1024 * 1024)
+                throw new IOException("磁盘空间不足，请缩小下载范围或降低最大层级。");
+            var task = await App.OfflineDownloads.StartAsync(MapNameBox.Text, input.Source, input.Region, input.Min, input.Max, concurrency, interval, format);
+            StatusText.Text = $"已开始下载，完成后生成 {task.FormatText}。可关闭地图管理窗口继续使用软件。";
+            RefreshLists();
+            TasksGrid.SelectedItem = task;
+        }
         catch(Exception error){StatusText.Text=error.Message;}
     }
     private async void OnPause(object sender,RoutedEventArgs e){await Act(async()=>{await App.OfflineDownloads.PauseAsync();StatusText.Text="当前下载已暂停，进度保留。";});}
     private async void OnResume(object sender,RoutedEventArgs e){await Act(async()=>{if(TasksGrid.SelectedItem is not OfflineDownloadTask task)throw new ArgumentException("请选择需要续传的任务。");await App.OfflineDownloads.ResumeAsync(task.Id);});}
     private async void OnSavePartial(object sender,RoutedEventArgs e){await Act(async()=>{if(TasksGrid.SelectedItem is not OfflineDownloadTask task)throw new ArgumentException("请选择下载任务。");await App.OfflineDownloads.SavePartialAsync(task.Id);});}
     private async void OnDeleteTask(object sender,RoutedEventArgs e)
-    {if(TasksGrid.SelectedItem is not OfflineDownloadTask task)return;if(MessageBox.Show(Window.GetWindow(this),$"删除任务“{task.Name}”及其未完成下载数据？已生成的PMTiles离线地图保留。","删除下载任务",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;await Act(()=>App.OfflineDownloads.DeleteTaskAsync(task.Id));}
+    {if(TasksGrid.SelectedItem is not OfflineDownloadTask task)return;if(MessageBox.Show(Window.GetWindow(this),$"删除任务“{task.Name}”及其未完成下载数据？已生成的离线地图保留。","删除下载任务",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;await Act(()=>App.OfflineDownloads.DeleteTaskAsync(task.Id));}
     private async void OnDeletePack(object sender,RoutedEventArgs e)
     {if(PacksGrid.SelectedItem is not OfflineMapPack pack)return;if(App.OfflineDownloads.ActiveId==pack.Id){StatusText.Text="此离线地图的任务仍在运行，请先暂停。";return;}if(MessageBox.Show(Window.GetWindow(this),$"删除离线地图“{pack.Name}”？文件将从本地删除，不影响原图源和项目。","删除离线地图",MessageBoxButton.YesNo,MessageBoxImage.Question)!=MessageBoxResult.Yes)return;await Act(()=>App.OfflineMaps.DeleteAsync(pack.Id));}
     private async void OnToggle(object sender,RoutedEventArgs e){await Act(async()=>{if(PacksGrid.SelectedItem is not OfflineMapPack pack)throw new ArgumentException("请选择离线地图。");await App.OfflineMaps.SetEnabledAsync(pack.Id,!pack.Enabled);StatusText.Text="启用状态已保存，后续瓦片请求按新设置读取。";});}
     private async void OnLocate(object sender,RoutedEventArgs e){await Act(async()=>{if(PacksGrid.SelectedItem is not OfflineMapPack pack)throw new ArgumentException("请选择离线地图。");await Main.Map.LocateOfflineRegionAsync(pack.Region,Math.Min(pack.MaxZoom,Math.Max(pack.MinZoom,13)));});}
     private void OnOpenFolder(object sender,RoutedEventArgs e)
-    {try{var folder=(PacksGrid.SelectedItem as OfflineMapPack)?.FilePath;if(folder is not null&&File.Exists(folder))Process.Start(new ProcessStartInfo("explorer.exe","/select,\""+folder+"\""){UseShellExecute=true});else{Directory.CreateDirectory(App.OfflineMaps.PacksDirectory);Process.Start(new ProcessStartInfo(App.OfflineMaps.PacksDirectory){UseShellExecute=true});}}catch{StatusText.Text="无法打开离线地图目录，请检查文件是否存在。";}}
+    {try{var path=(PacksGrid.SelectedItem as OfflineMapPack)?.FilePath;if(path is not null&&(File.Exists(path)||Directory.Exists(path)))Process.Start(new ProcessStartInfo("explorer.exe","/select,\""+path+"\""){UseShellExecute=true});else{Directory.CreateDirectory(App.OfflineMaps.PacksDirectory);Process.Start(new ProcessStartInfo(App.OfflineMaps.PacksDirectory){UseShellExecute=true});}}catch{StatusText.Text="无法打开离线地图目录，请检查文件是否存在。";}}
     private async void OnRefresh(object sender,RoutedEventArgs e){await Act(async()=>{await App.OfflineMaps.RefreshAsync();RefreshSources();});}
     private void RefreshSources(){if(_settings is null)return;var signature=System.Text.Json.JsonSerializer.Serialize(_settings.Current.MapSources.Where(s=>s.Enabled&&OfflineMapSourceIdentity.DownloadRestriction(s) is null));if(signature==_sourceSignature)return;_sourceSignature=signature;var id=(SourceBox.SelectedItem as MapSourceDefinition)?.Id;_loading=true;var sources=_settings.Current.MapSources.Where(s=>s.Enabled&&OfflineMapSourceIdentity.DownloadRestriction(s) is null).Select(s=>s.DeepCopy()).ToArray();SourceBox.ItemsSource=sources;SourceBox.SelectedItem=sources.FirstOrDefault(s=>s.Id==id)??sources.FirstOrDefault();_loading=false;LoadZooms();}
     private async Task Act(Func<Task> action){try{await action();RefreshLists();}catch(Exception error){StatusText.Text=error.Message;}}

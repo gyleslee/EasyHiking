@@ -1,19 +1,22 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Input;
+using HikingGuide.Application.Maps;
 using HikingGuide.Application.Routing;
 using HikingGuide.Core.Geometry;
 using HikingGuide.Core.Models;
 
 namespace HikingGuide.App.ViewModels;
 
-public sealed record RoutePlanningPointRow(int Order, string Type, string Latitude,
-    string Longitude, string NextLegMode);
+public sealed record RoutePlanningPointRow(int Order, string Type, string Coordinate, string NextLegMode,
+    string Distance, string Ascent, string Descent);
 
 public sealed partial class MainViewModel
 {
     private IRoutingProvider _routingProvider = new UnavailableProvider();
+    private IRoutingProvider _golRoutingProvider = new UnavailableProvider("GOL 规划服务未就绪。");
     private RoutePlanService? _routePlan;
+    private string? _plannedTrackColor;
     private bool _routePlanningBusy;
     private readonly CancellationTokenSource _routeLifetime = new();
     private CancellationTokenSource? _routeRequest;
@@ -21,9 +24,11 @@ public sealed partial class MainViewModel
     private int _routeAdditionBaseCount;
     private bool _routeMapUndoBusy;
     private RelayCommand _startBRouterPlanCommand = null!;
+    private RelayCommand _startGolPlanCommand = null!;
     private RelayCommand _startManualPlanCommand = null!;
     private RelayCommand _startMixedPlanCommand = null!;
     private RelayCommand _nextBRouterLegCommand = null!;
+    private RelayCommand _nextGolLegCommand = null!;
     private RelayCommand _nextManualLegCommand = null!;
     private RelayCommand _undoPlanningPointCommand = null!;
     private RelayCommand _redoPlanningPointCommand = null!;
@@ -40,20 +45,27 @@ public sealed partial class MainViewModel
         get => _routePlanningStatus;
         private set => SetField(ref _routePlanningStatus, value);
     }
-    public string CurrentRouteLegModeLabel => _routePlan?.Plan.CurrentLegMode == RouteLegMode.Manual
-        ? "下一段：手绘直线" : "下一段：BRouter 徒步最短";
+    public string CurrentRouteLegModeLabel => _routePlan?.Plan.CurrentLegMode switch
+    {
+        RouteLegMode.Manual => "下一段：手绘直线",
+        RouteLegMode.Gol => "下一段：GOL 离线徒步",
+        _ => "下一段：BRouter 徒步最短"
+    };
     public string RoutePlanningModeLabel => _routePlan?.Plan.PlanningMode switch
     {
-        RoutePlanningMode.BRouter => "BRouter路由规划",
+        RoutePlanningMode.BRouter => "BRouter规划模式",
+        RoutePlanningMode.Gol => "GOL规划模式",
         RoutePlanningMode.Manual => "手绘规划",
         RoutePlanningMode.Mixed => "混合规划",
         _ => "未开始规划"
     };
     public bool IsMixedRoutePlanning => _routePlan?.Plan.PlanningMode == RoutePlanningMode.Mixed;
     public ICommand StartBRouterPlanCommand => _startBRouterPlanCommand;
+    public ICommand StartGolPlanCommand => _startGolPlanCommand;
     public ICommand StartManualPlanCommand => _startManualPlanCommand;
     public ICommand StartMixedPlanCommand => _startMixedPlanCommand;
     public ICommand NextBRouterLegCommand => _nextBRouterLegCommand;
+    public ICommand NextGolLegCommand => _nextGolLegCommand;
     public ICommand NextManualLegCommand => _nextManualLegCommand;
     public ICommand UndoPlanningPointCommand => _undoPlanningPointCommand;
     public ICommand RedoPlanningPointCommand => _redoPlanningPointCommand;
@@ -63,18 +75,25 @@ public sealed partial class MainViewModel
     public event EventHandler? RoutePlanningStarted;
     public event EventHandler? OpenBRouterDataRequested;
 
-    public void ConfigureRouting(IRoutingProvider provider) =>
+    public void ConfigureRouting(IRoutingProvider provider, IRoutingProvider? golProvider = null)
+    {
         _routingProvider = provider ?? throw new ArgumentNullException(nameof(provider));
+        if (golProvider is not null) _golRoutingProvider = golProvider;
+    }
 
     private void InitializeRoutingCommands()
     {
         _startBRouterPlanCommand = new RelayCommand(() => _ = StartRoutePlanAsync(RoutePlanningMode.BRouter),
+            () => !IsBusy && CurrentProject is not null && !IsTrackEditActive);
+        _startGolPlanCommand = new RelayCommand(() => _ = StartRoutePlanAsync(RoutePlanningMode.Gol),
             () => !IsBusy && CurrentProject is not null && !IsTrackEditActive);
         _startManualPlanCommand = new RelayCommand(() => _ = StartRoutePlanAsync(RoutePlanningMode.Manual),
             () => !IsBusy && CurrentProject is not null && !IsTrackEditActive);
         _startMixedPlanCommand = new RelayCommand(() => _ = StartRoutePlanAsync(RoutePlanningMode.Mixed),
             () => !IsBusy && CurrentProject is not null && !IsTrackEditActive);
         _nextBRouterLegCommand = new RelayCommand(() => SwitchNextLeg(RouteLegMode.BRouter),
+            () => IsMixedRoutePlanning && !_routePlanningBusy);
+        _nextGolLegCommand = new RelayCommand(() => SwitchNextLeg(RouteLegMode.Gol),
             () => IsMixedRoutePlanning && !_routePlanningBusy);
         _nextManualLegCommand = new RelayCommand(() => SwitchNextLeg(RouteLegMode.Manual),
             () => IsMixedRoutePlanning && !_routePlanningBusy);
@@ -90,19 +109,26 @@ public sealed partial class MainViewModel
             () => _routePlan is not null && !_routePlanningBusy);
     }
 
-    private async Task StartRoutePlanAsync(RoutePlanningMode mode)
+    private async Task StartRoutePlanAsync(RoutePlanningMode mode, Track? continuation = null)
     {
         if (CurrentProject is not { } project || IsTrackEditActive) return;
         if (_routePlan?.Plan.ControlPoints.Count > 0 && !ConfirmDiscardRoutePlan()) return;
         _routeRequest?.Cancel();
-        _continuationTrack = null;
-        _routePlan = new RoutePlanService(project.Id, mode, _routingProvider);
+        _continuationTrack = continuation;
+        _continuationRevision = continuation?.GeometryRevision ?? 0;
+        _plannedTrackColor = continuation is null ? TrackDisplayColor.NextUnique(project.Tracks) : null;
+        var service = new RoutePlanService(project.Id, mode, _routingProvider, golProvider: _golRoutingProvider);
+        _routePlan = service;
         RoutePlanningStatus = "请在地图上点击第一个规划点。";
         RefreshRoutePlanningDisplay();
         await Map.BeginRoutePlanningAsync();
-        await Map.SetRoutePreviewAsync(_routePlan.Plan);
+        if (!ReferenceEquals(_routePlan, service)) return;
+        await UpdateRoutePreviewAsync(service.Plan);
         RoutePlanningStarted?.Invoke(this, EventArgs.Empty);
     }
+
+    private Task UpdateRoutePreviewAsync(RoutePlan plan) =>
+        Map.SetRoutePreviewAsync(plan, _continuationTrack is { } original ? original.DisplayColor : _plannedTrackColor);
 
     private void OnRoutePlanningPointPicked(object? sender, HikingGuide.Application.Maps.MapEventMessage value)
     {
@@ -141,11 +167,16 @@ public sealed partial class MainViewModel
             var addedLeg = await service.AddPointAsync(coordinate, _routeRequest.Token);
             if (!ReferenceEquals(_routePlan, service) || CurrentProject?.Id != service.Plan.ProjectId) return;
             RoutePlanningStatus = $"已选择 {service.Plan.ControlPoints.Count} 个规划点、{service.Plan.Legs.Count} 段。";
-            if (addedLeg?.Mode == RouteLegMode.BRouter && service.Plan.Legs.Count > 1 &&
-                service.Plan.Legs[^2].Mode == RouteLegMode.Manual)
-                RoutePlanningStatus += " 已将手绘交接点直接吸附到BRouter路网。";
+            if (addedLeg is not null && service.Plan.Legs.Count > 1)
+            {
+                var previousLeg = service.Plan.Legs[^2];
+                if (addedLeg.Mode != RouteLegMode.Manual && previousLeg.Mode == RouteLegMode.Manual)
+                    RoutePlanningStatus += $" 已将手绘交接点吸附到{(addedLeg.Mode == RouteLegMode.Gol ? " GOL " : " BRouter ")}路网。";
+                else if (previousLeg.Geometry[^1] != (addedLeg.AlignedStartCoordinate ?? addedLeg.Geometry[0]))
+                    RoutePlanningStatus += " 两段路网的吸附点不同，轨迹将在交接处保留断点。";
+            }
             RefreshRoutePlanningDisplay();
-            await Map.SetRoutePreviewAsync(service.Plan);
+            await UpdateRoutePreviewAsync(service.Plan);
         }
         catch (OperationCanceledException)
         {
@@ -186,9 +217,9 @@ public sealed partial class MainViewModel
         if (_routePlan is null) return;
         if (!redo && _continuationTrack is not null && _routePlan.Plan.ControlPoints.Count <= 1) return;
         if (redo ? !_routePlan.RedoLastPoint() : !_routePlan.UndoLastPoint()) return;
-        RoutePlanningStatus = redo ? "已恢复原规划分段，不重新请求BRouter。" : "已撤销最后一个规划点。";
+        RoutePlanningStatus = redo ? "已恢复原规划分段。" : "已撤销最后一个规划点。";
         RefreshRoutePlanningDisplay();
-        _ = Map.SetRoutePreviewAsync(_routePlan.Plan);
+        _ = UpdateRoutePreviewAsync(_routePlan.Plan);
     }
 
     private void ClearRoutePlan()
@@ -198,23 +229,37 @@ public sealed partial class MainViewModel
         if (_continuationTrack?.EndPoint is {} end) { _ = AddRoutePointAsync(_routePlan,end.Coordinate); return; }
         RoutePlanningStatus = "规划已清空，请点击地图重新选点。";
         RefreshRoutePlanningDisplay();
-        _ = Map.SetRoutePreviewAsync(_routePlan.Plan);
+        _ = UpdateRoutePreviewAsync(_routePlan.Plan);
     }
 
     private async Task CompleteRoutePlanAsync()
     {
+        if (_routePlanningBusy) return;
+        _routePlanningBusy = true;
+        RefreshRoutePlanningDisplay();
         try { await CompleteRoutePlanCoreAsync(); }
-        catch (Exception exception) { _log.Error(exception,"[RoutePlan] 完成规划失败"); _dialogs.ShowError("完成规划失败",exception.Message); }
+        catch (OperationCanceledException) when (_routeLifetime.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            _log.Error(exception, "[RoutePlan] 完成规划失败");
+            _dialogs.ShowError("完成规划失败", exception.Message);
+        }
+        finally
+        {
+            _routePlanningBusy = false;
+            RefreshRoutePlanningDisplay();
+        }
     }
     private async Task CompleteRoutePlanCoreAsync()
     {
-        if (_routePlan is not { } service || CurrentProject?.Id != service.Plan.ProjectId) return;
+        if (_routePlan is not { } service || CurrentProject is not { } project || project.Id != service.Plan.ProjectId) return;
         if (_continuationTrack is {} original)
         {
             if (!CurrentProject.Tracks.Contains(original)||original.GeometryRevision!=_continuationRevision)
             { _dialogs.ShowWarning("无法追加规划", "原轨迹在规划期间已经变化，请取消本次规划后重新开始。"); return; }
             var extension=service.BuildTrack(original.Name??"继续规划路线",null);
-            var project=CurrentProject;
+            var elevationStatus = await FillPlannedGpsElevationAsync(extension);
+            if (!ReferenceEquals(_routePlan, service) || !ReferenceEquals(CurrentProject, project) || original.GeometryRevision != _continuationRevision) return;
             var plan=await Task.Run(()=>_trackEdits.PrepareAppend(project,original,extension));
             var warning=string.Join("\n",plan.Warnings);
             if (!AutoConfirmTrackEditForAutomation && MessageBox.Show($"将新增 {extension.GetTotalLength()/1000:F2} km 到“{original.Name}”末尾。\n{warning}\n是否追加？",
@@ -223,7 +268,7 @@ public sealed partial class MainViewModel
             _history.Execute("继续规划路线",plan.Apply,plan.Undo);
             _routePlan=null;_continuationTrack=null;
             await Map.EndRoutePlanningAsync();RefreshRoutePlanningDisplay();RefreshProjectView();
-            RoutePlanningStatus="已追加到原轨迹，名称、颜色和已有标注保持不变，可撤销。";
+            RoutePlanningStatus="已追加到原轨迹，名称、颜色和已有标注保持不变，可撤销。" + elevationStatus;
             return;
         }
         var window = new RouteTrackInfoWindow(service.Plan.Name)
@@ -232,20 +277,55 @@ public sealed partial class MainViewModel
         try
         {
             var track = service.BuildTrack(window.TrackName, window.TrackDescription);
-            var project = CurrentProject!;
-            track.DisplayColor = HikingGuide.Application.Maps.TrackDisplayColor.NextUnique(project.Tracks);
+            var elevationStatus = await FillPlannedGpsElevationAsync(track);
+            if (!ReferenceEquals(_routePlan, service) || !ReferenceEquals(CurrentProject, project)) return;
+            if (_plannedTrackColor is null || project.Tracks.Any(existing =>
+                    string.Equals(existing.DisplayColor, _plannedTrackColor, StringComparison.OrdinalIgnoreCase)))
+                _plannedTrackColor = TrackDisplayColor.NextUnique(project.Tracks);
+            track.DisplayColor = _plannedTrackColor;
             _history.Execute("完成路线规划", () => project.AddTrack(track, false),
                 () => project.RemoveTrack(track.Id));
             _routePlan = null;
+            _plannedTrackColor = null;
             await Map.EndRoutePlanningAsync();
             RefreshRoutePlanningDisplay();
             RefreshProjectView();
-            RoutePlanningStatus = $"已生成普通轨迹：{track.Name}；未自动设为主攻略轨迹。";
+            RoutePlanningStatus = $"已生成普通轨迹：{track.Name}；未自动设为主攻略轨迹。" + elevationStatus;
         }
         catch (Exception exception)
         {
             _dialogs.ShowError("完成规划失败", exception.Message);
         }
+    }
+
+    private async Task<string> FillPlannedGpsElevationAsync(Track track)
+    {
+        if (System.Windows.Application.Current is not App app || app.DemProvider is not { } provider ||
+            app.GlobalSettingsService.Current.Terrain3D?.TerrainDemDatabaseId is not { } databaseId ||
+            !app.DemCatalog.Databases.Any(database => database.Id == databaseId))
+            return " 未选择地形 DEM，GPS 高程留空。";
+
+        RoutePlanningStatus = "正在读取 DEM 并写入 GPS 高程…";
+        var token = _routeLifetime.Token;
+        var sampled = await Task.Run(async () =>
+        {
+            var count = 0;
+            foreach (var point in track.Segments.SelectMany(segment => segment.Points))
+            {
+                token.ThrowIfCancellationRequested();
+                if (await provider.SampleAsync(databaseId, point.Coordinate, token) is { } elevation &&
+                    double.IsFinite(elevation))
+                {
+                    point.SourceElevation = elevation;
+                    point.SourceElevationFromDem = true;
+                    count++;
+                }
+            }
+            return count;
+        }, token);
+        var total = track.GetPointCount();
+        return sampled == total ? $" 已写入 {sampled} 个 GPS 点的高程。"
+            : $" 已写入 {sampled}/{total} 个 GPS 点的高程，其余留空。";
     }
 
     private bool ConfirmDiscardRoutePlan() => MessageBox.Show(
@@ -259,6 +339,7 @@ public sealed partial class MainViewModel
         _routeRequest?.Cancel();
         _routePlan = null;
         _continuationTrack = null;
+        _plannedTrackColor = null;
         RoutePlanningStatus = "已取消规划，项目轨迹未改变。";
         RefreshRoutePlanningDisplay();
         _ = Map.EndRoutePlanningAsync();
@@ -282,19 +363,8 @@ public sealed partial class MainViewModel
 
     private void RefreshRoutePlanningDisplay()
     {
-        RoutePlanningPoints.Clear();
-        if (_routePlan is { } service)
-        {
-            foreach (var point in service.Plan.ControlPoints)
-                RoutePlanningPoints.Add(new(point.Order + 1,
-                    point.Type == RouteControlPointType.Start ? "起点" :
-                    point.Type == RouteControlPointType.End ? "终点" : "途经点",
-                    point.Coordinate.Latitude.ToString("F6", System.Globalization.CultureInfo.InvariantCulture),
-                    point.Coordinate.Longitude.ToString("F6", System.Globalization.CultureInfo.InvariantCulture),
-                    point.Order < service.Plan.Legs.Count
-                        ? service.Plan.Legs[point.Order].Mode == RouteLegMode.Manual ? "手绘" : "BRouter"
-                        : CurrentRouteLegModeLabel));
-        }
+        RefreshRouteMetrics();
+        RenderRoutePlanningPoints();
         OnPropertyChanged(nameof(IsRoutePlanningActive));
         OnPropertyChanged(nameof(IsMixedRoutePlanning));
         OnPropertyChanged(nameof(CurrentRouteLegModeLabel));
@@ -306,9 +376,11 @@ public sealed partial class MainViewModel
     {
         _continueRoute?.RaiseCanExecuteChanged();
         _startBRouterPlanCommand?.RaiseCanExecuteChanged();
+        _startGolPlanCommand?.RaiseCanExecuteChanged();
         _startManualPlanCommand?.RaiseCanExecuteChanged();
         _startMixedPlanCommand?.RaiseCanExecuteChanged();
         _nextBRouterLegCommand?.RaiseCanExecuteChanged();
+        _nextGolLegCommand?.RaiseCanExecuteChanged();
         _nextManualLegCommand?.RaiseCanExecuteChanged();
         _undoPlanningPointCommand?.RaiseCanExecuteChanged();
         _redoPlanningPointCommand?.RaiseCanExecuteChanged();
@@ -317,10 +389,10 @@ public sealed partial class MainViewModel
         _cancelPlanningCommand?.RaiseCanExecuteChanged();
     }
 
-    private sealed class UnavailableProvider : IRoutingProvider
+    private sealed class UnavailableProvider(string message = "尚未准备BRouter本地引擎或路由数据。请先打开BRouter设置。") : IRoutingProvider
     {
         public Task<RoutingResult> RouteFootShortestAsync(GeoCoordinate start, GeoCoordinate end,
             CancellationToken cancellationToken = default) =>
-            throw new InvalidOperationException("尚未准备BRouter本地引擎或路由数据。请先打开BRouter设置。");
+            throw new InvalidOperationException(message);
     }
 }

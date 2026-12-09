@@ -77,6 +77,8 @@ public sealed class MapGeoJsonBuilder
     public string BuildWaypoints(MapDisplayData data, HikingProject? project = null)
     {
         var descriptions=project?.Waypoints.ToDictionary(p=>p.Id,p=>p.Description);
+        var attachmentsByOwner = project?.MediaAttachments.ToLookup(item => item.OwnerId);
+        var externalByOwner = project?.ExternalMediaReferences.ToLookup(item => item.OwnerId);
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
@@ -96,10 +98,10 @@ public sealed class MapGeoJsonBuilder
                 writer.WriteString("namedLabel", waypoint.Name?.Trim() ?? "");
                 writer.WriteString("description", descriptions?.GetValueOrDefault(waypoint.WaypointId)??"");
                 writer.WriteString("waypointType", waypoint.Type.ToString());
-                var attachments = project?.MediaAttachments.Count(item => item.OwnerId == waypoint.WaypointId) ?? 0;
-                var external = project?.ExternalMediaReferences.Where(item => item.OwnerId == waypoint.WaypointId).ToArray() ?? [];
+                var attachments = attachmentsByOwner?[waypoint.WaypointId].Count() ?? 0;
+                var external = externalByOwner?[waypoint.WaypointId] ?? [];
                 writer.WriteNumber("mediaInternalCount", attachments);
-                writer.WriteNumber("mediaExternalCount", external.Length);
+                writer.WriteNumber("mediaExternalCount", external.Count());
                 if (external.FirstOrDefault() is { } reference &&
                     Uri.TryCreate(reference.Url, UriKind.Absolute, out var url)) writer.WriteString("mediaHost", url.Host);
                 writer.WriteEndObject();

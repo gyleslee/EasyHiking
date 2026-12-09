@@ -1,4 +1,4 @@
-﻿<Window x:Class="HikingGuide.App.MainWindow"
+<Window x:Class="HikingGuide.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:vm="clr-namespace:HikingGuide.App.ViewModels"
@@ -17,6 +17,52 @@
     <Window.Resources>
         <local:SixCharacterWidthConverter x:Key="SixCharacterWidth" />
         <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+        <Style x:Key="LocalTrackFolderItem" TargetType="TreeViewItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TreeViewItem">
+                        <StackPanel>
+                            <Border Background="{TemplateBinding Background}">
+                                <StackPanel>
+                                    <ContentPresenter x:Name="PART_Header" ContentSource="Header" />
+                                    <DockPanel>
+                                    <ToggleButton x:Name="FolderExpander" DockPanel.Dock="Left" Width="16"
+                                                  VerticalAlignment="Top" Focusable="False"
+                                                  AutomationProperties.Name="展开或折叠子文件夹"
+                                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                        <ToggleButton.Template>
+                                            <ControlTemplate TargetType="ToggleButton">
+                                                <Border Background="Transparent">
+                                                    <TextBlock x:Name="Arrow" Text="▸" HorizontalAlignment="Center" />
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsChecked" Value="True">
+                                                        <Setter TargetName="Arrow" Property="Text" Value="▾" />
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </ToggleButton.Template>
+                                    </ToggleButton>
+                                    <TextBlock Text="{Binding Tag.Path, RelativeSource={RelativeSource TemplatedParent}}"
+                                               FontSize="10" Opacity=".7" TextWrapping="NoWrap" />
+                                    </DockPanel>
+                                </StackPanel>
+                            </Border>
+                            <ItemsPresenter x:Name="Children" Margin="13,0,0,0" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="False">
+                                <Setter TargetName="Children" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                            <Trigger Property="HasItems" Value="False">
+                                <Setter TargetName="FolderExpander" Property="Visibility" Value="Collapsed" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="ProjectTreeItemStyle" TargetType="TreeViewItem">
             <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
             <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
@@ -69,6 +115,7 @@
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="显示公里数标识（所选轨迹）" Visibility="{Binding PlacementTarget.DataContext.CanKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.ShowKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="隐藏公里数标识（所选轨迹）" Visibility="{Binding PlacementTarget.DataContext.CanKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.HideKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="下载标注图片…" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.DownloadTrackLibraryImagesCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="显示本项目轨迹公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanProjectKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.ShowProjectKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="隐藏本项目轨迹公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanProjectKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.HideProjectKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="设置轨迹颜色…"
@@ -82,6 +129,9 @@
                                   Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.ExitTrackEditContextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="搜索沿途地物" Click="OnSearchTrack"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  Tag="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="定位轨迹段"
                                   Visibility="{Binding PlacementTarget.DataContext.IsTrackSegment, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.FocusTrackSegmentCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
@@ -200,7 +250,8 @@
                 <MenuItem Header="连接轨迹" Command="{Binding CreateConnectedTrackCommand}" />
             </MenuItem>
             <MenuItem Header="路线规划">
-                <MenuItem Header="BRouter路由规划模式" Command="{Binding StartBRouterPlanCommand}" />
+                <MenuItem Header="BRouter规划模式" Command="{Binding StartBRouterPlanCommand}" />
+                <MenuItem Header="GOL规划模式" Command="{Binding StartGolPlanCommand}" />
                 <MenuItem Header="手绘规划模式" Command="{Binding StartManualPlanCommand}" />
                 <MenuItem Header="混合规划模式" Command="{Binding StartMixedPlanCommand}" />
                 <MenuItem Header="继续规划路线" Command="{Binding ContinueRoutePlanCommand}" />
@@ -241,6 +292,7 @@
                     </MenuItem.ItemContainerStyle>
                 </MenuItem>
                 <MenuItem Header="地图管理" Click="OnManageMapSources" />
+                <MenuItem Header="编辑当前地图主题…" Click="OnEditCurrentMapTheme" />
                 <MenuItem Header="3D地图…" Click="OnTerrain3DSettings" />
                 <MenuItem Header="重新加载地图" Command="{Binding Map.ReloadCommand}" />
                 <Separator />
@@ -273,14 +325,15 @@
                 <MenuItem Header="DEM与路由数据设置向导…" Click="OnOpenFirstRunSetup" />
                 <MenuItem Header="DEM 高程数据库…" Click="OnOpenDemDatabases" />
                 <MenuItem Header="面板显示">
-                    <MenuItem x:Name="ProjectPanelMenu" Header="项目与节点" Tag="Project" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
+                    <MenuItem x:Name="ProjectPanelMenu" Header="项目" Tag="Project" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="MapPanelMenu" Header="地图" Tag="Map" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
-                    <MenuItem x:Name="PropertiesPanelMenu" Header="属性" Tag="Properties" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
+                    <MenuItem x:Name="PropertiesPanelMenu" Header="属性与搜索" Tag="Properties" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <Separator />
                     <MenuItem x:Name="GuidePanelMenu" Header="攻略数据" Tag="Guide" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="PlanningPanelMenu" Header="路线规划" Tag="Planning" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="AnalysisPanelMenu" Header="数据分析" Tag="Analysis" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="FavoritesPanelMenu" Header="收藏点" Tag="Favorites" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
+                    <MenuItem x:Name="LocalTracksPanelMenu" Header="轨迹管理" Tag="LocalTracks" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="StatusPanelMenu" Header="状态栏" Tag="Status" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <Separator />
                     <MenuItem Header="恢复默认面板布局" Click="OnResetPanelLayout" ToolTip="重新显示全部面板并恢复默认面板大小；不改变表格列宽或项目数据。" />
@@ -302,14 +355,16 @@
                 <ColumnDefinition x:Name="PropertiesPanelColumn" Width="300" MinWidth="160" />
             </Grid.ColumnDefinitions>
 
-            <GroupBox x:Name="ProjectPanel" Grid.Column="0" Header="项目与节点" Margin="6">
-                <GroupBox.ContextMenu>
+            <TabControl x:Name="ProjectPanel" Grid.Column="0" Margin="6" SelectedIndex="0"
+                        SelectionChanged="OnProjectAreaModeChanged" AutomationProperties.Name="左侧面板">
+              <TabItem Header="项目">
+                <DockPanel x:Name="ProjectContents" Margin="8">
+                  <DockPanel.ContextMenu>
                     <ContextMenu>
                         <MenuItem Header="新建项目" Command="{Binding PlacementTarget.DataContext.NewProjectCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="打开项目" Command="{Binding PlacementTarget.DataContext.OpenProjectCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                     </ContextMenu>
-                </GroupBox.ContextMenu>
-                <DockPanel Margin="8">
+                  </DockPanel.ContextMenu>
                     <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
                         <TextBlock Text="当前项目" FontWeight="SemiBold" />
                         <TextBlock Text="{Binding ProjectName}" Margin="0,4,0,0" TextWrapping="Wrap" />
@@ -326,7 +381,11 @@
                               VirtualizingStackPanel.VirtualizationMode="Recycling"
                               SelectedItemChanged="OnNavigationSelectionChanged" />
                 </DockPanel>
-            </GroupBox>
+              </TabItem>
+              <TabItem Header="OSM徒步路线">
+                <local:OsmHikingRoutesPanel x:Name="OsmHikingRoutes"/>
+              </TabItem>
+            </TabControl>
 
             <GridSplitter x:Name="ProjectPanelSplitter" Grid.Column="1" HorizontalAlignment="Stretch"
                           ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
@@ -340,12 +399,23 @@
                           ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"
                           DragCompleted="OnPanelSplitterDragCompleted" />
 
-            <GroupBox x:Name="PropertiesPanel" Grid.Column="4" Header="属性" Margin="6">
+            <TabControl x:Name="PropertiesPanel" Grid.Column="4" Margin="6">
+              <TabItem x:Name="ObjectPropertiesTab" Header="属性">
                 <DockPanel>
                 <Button DockPanel.Dock="Bottom" Content="查看图片 / 下载网络图片" Command="{Binding OpenMediaCommand}"
-                        Margin="8" Padding="8,5" />
+                        Margin="8" Padding="8,5">
+                    <Button.Style>
+                        <Style TargetType="Button">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsShowingOsmRouteProperties}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <ItemsControl ItemsSource="{Binding SelectedProperties}"
+                    <ItemsControl ItemsSource="{Binding DisplayedProperties}"
                                   Grid.IsSharedSizeScope="True"
                                   Margin="8">
                         <ItemsControl.ItemTemplate>
@@ -378,7 +448,11 @@
                     </ItemsControl>
                 </ScrollViewer>
                 </DockPanel>
-            </GroupBox>
+              </TabItem>
+              <TabItem x:Name="PlaceSearchTab" Header="搜索">
+                  <local:PlaceSearchPanel x:Name="PlaceSearch" />
+              </TabItem>
+            </TabControl>
         </Grid>
 
         <GridSplitter x:Name="UpperBottomSplitter" Grid.Row="2" Height="6"
@@ -397,6 +471,7 @@
                         <TextBlock Text="{Binding RoutePlanningModeLabel}" FontWeight="Bold" Margin="0,0,18,0" />
                         <TextBlock Text="{Binding CurrentRouteLegModeLabel}" Margin="0,0,14,0" />
                         <Button Content="下一段：BRouter" Command="{Binding NextBRouterLegCommand}" Margin="0,0,5,0" />
+                        <Button Content="下一段：GOL" Command="{Binding NextGolLegCommand}" Margin="0,0,5,0" />
                         <Button Content="下一段：手绘" Command="{Binding NextManualLegCommand}" />
                         <TextBlock Text="右击撤销最后一个点" Margin="12,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
@@ -406,16 +481,22 @@
                         <Button Content="清空规划" Command="{Binding ClearPlanningCommand}" Margin="0,0,5,0" />
                         <Button Content="完成规划" Command="{Binding CompletePlanningCommand}" Margin="0,0,5,0" />
                         <Button Content="取消规划" Command="{Binding CancelPlanningCommand}" />
-                        <TextBlock Text="{Binding RoutePlanningStatus}" Margin="15,4,0,0" />
+
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,5,0,0">
+                        <TextBlock Text="{Binding RoutePlanningTotals}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                        <TextBlock Text="{Binding RoutePlanningStatus}" TextWrapping="Wrap" Margin="0,3,0,0" />
                     </StackPanel>
                     <DataGrid ItemsSource="{Binding RoutePlanningPoints}" AutoGenerateColumns="False"
                               IsReadOnly="True" CanUserAddRows="False">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="顺序" Binding="{Binding Order}" Width="65" />
                             <DataGridTextColumn Header="类型" Binding="{Binding Type}" Width="80" />
-                            <DataGridTextColumn Header="纬度" Binding="{Binding Latitude}" Width="130" />
-                            <DataGridTextColumn Header="经度" Binding="{Binding Longitude}" Width="130" />
-                            <DataGridTextColumn Header="下一段方式" Binding="{Binding NextLegMode}" Width="*" />
+                            <DataGridTextColumn Header="坐标点（纬度, 经度）" Binding="{Binding Coordinate}" Width="190" />
+                            <DataGridTextColumn Header="下一段方式" Binding="{Binding NextLegMode}" Width="100" />
+                            <DataGridTextColumn Header="下一段距离" Binding="{Binding Distance}" Width="100" />
+                            <DataGridTextColumn Header="下一段爬升" Binding="{Binding Ascent}" Width="100" />
+                            <DataGridTextColumn Header="下一段下降" Binding="{Binding Descent}" Width="*" MinWidth="100" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>

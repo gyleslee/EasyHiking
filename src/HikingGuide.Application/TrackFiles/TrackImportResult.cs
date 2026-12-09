@@ -14,6 +14,7 @@ public sealed class TrackImportResult
     public List<MediaAttachment> MediaAttachments { get; } = [];
 
     public List<ExternalMediaReference> ExternalMediaReferences { get; } = [];
+    public List<(Guid OwnerId, string RelativePath)> LocalImageReferences { get; } = [];
 
     public Dictionary<string, string?> Metadata { get; } = [];
 

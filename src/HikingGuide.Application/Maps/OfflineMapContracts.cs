@@ -18,7 +18,20 @@ public static class OfflineMapSourceIdentity
     private static string Hash(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     public static string? DownloadRestriction(MapSourceDefinition source)
     {
-        var templates=MapTileTemplateParser.Parse(source.UrlTemplate).NormalizedTemplates;
+        if (source.VectorConfigurationId.HasValue)
+            return "本地矢量地图已在本机，无需下载。";
+        if (source.IsLocalCollection)
+            return "这个图源的地图文件已经在本机。";
+
+        IReadOnlyList<string> templates;
+        try
+        {
+            templates = MapTileTemplateParser.Parse(source.UrlTemplate).NormalizedTemplates;
+        }
+        catch (ArgumentException error)
+        {
+            return error.Message;
+        }
         if(templates.Any(t=>new Uri(MapTileTemplateParser.BuildTileUrl(t,0,0,0)).Host.EndsWith("tile.openstreetmap.org",StringComparison.OrdinalIgnoreCase)))return "该OSM公共图源禁止批量下载，请选择允许离线下载的图源。";
         return null;
     }

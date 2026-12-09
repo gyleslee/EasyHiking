@@ -7,3 +7,4 @@
 *.ico binary
 *.jar binary
 *.xlsx binary
+/src/HikingGuide.App/Resources/Routing/ChinaRd5Tiles.txt -text

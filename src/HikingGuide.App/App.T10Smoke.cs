@@ -32,6 +32,16 @@ public partial class App
                 !Favorites.Paths.FavoritesRoot.StartsWith(@"F:\Codex\Temp\", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("T1.0验收与截图必须隔离正式数据。");
             Directory.CreateDirectory(folder);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_TRACK_POI_EXPORT_TEST") == "1")
+                return await RunTrackPoiExportSmokeAsync(window, main, output);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_THEME_PRESETS_TEST") == "1")
+                return await RunThemePresetSmokeAsync(window, main, output);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_GOL_ROUTING_TEST") == "1")
+                return await RunGolRoutingSmokeAsync(window, main, output);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_OSM_HIKING_TEST") == "1")
+                return await RunOsmHikingRoutesSmokeAsync(window, main, output);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_SPATIAL_SEARCH_TEST") == "1")
+                return await RunSpatialSearchSmokeAsync(window, main, output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_RECORDED_TIME_TEST")=="1")return await RunRecordedTimeSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_TRACK_DISPLAY_TEST")=="1")return await RunTrackDisplaySmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_INDEPENDENT_TRACK_TEST")=="1")return await RunIndependentTrackSmokeAsync(window,main,output);
@@ -43,6 +53,7 @@ public partial class App
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MARKER_DISPLAY_TEST")=="1")return await RunMarkerDisplaySmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_CONTOUR_DISTANCE_TEST")=="1")return await RunContourDistanceSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_GPU_INTEGRATION_TEST")=="1")return await RunGpuIntegrationSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_OFFLINE_TERRAIN_FILL_TEST")=="1")return await RunOfflineTerrainFillSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_GPU_CONTOUR_TEST")=="1")return await RunGpuContourSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_VERSION_PREFIX_TEST")=="1")return await RunVersionPrefixSmokeAsync(window,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T195_TEST")=="1")return await RunT195SmokeAsync(window,main,output);
@@ -58,6 +69,19 @@ public partial class App
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T188_TEST")=="1")return await RunRoadThemeSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T187_TEST")=="1")return await RunRoadDefaultsSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T186_TEST")=="1")return await RunMapControlsSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MAP_LAYER_PICKER_TEST")=="1")return await RunMapLayerPickerSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_PBF_MANAGER_TEST")=="1")return await RunPbfMapManagerSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_GEODESK_G2_TEST")=="1")return await RunGeoDeskG2SmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MAPSFORGE_G5_TEST")=="native-contours")return await RunNativeContourSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MAPSFORGE_G5_TEST")=="trackcloud")return await RunMapsforgeTrackCloudSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MAPSFORGE_G5_TEST")=="1")return await RunMapsforgeSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_OFFLINE_G6_TEST")=="1")return await RunMountedMapsSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="mixed-online")return await RunMixedOnlineCombinationSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="combination-ui")return await RunCombinationManagerSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="1")return await RunUnifiedMapsSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_G7_MIGRATION_TEST")=="1")return await RunUnifiedMapsMigrationAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_THEME_G3_TEST")=="1")return await RunThemeG3SmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_THEME_G3_REOPEN_TEST")=="1")return await RunThemeG3ReopenAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T185_TEST")=="1")return await RunOfflineMapSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T184_TEST")=="1")return await RunOsmRoadSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_T183_TEST")=="1")return await RunTerrainPerformanceSmokeAsync(window,main,output);
@@ -122,7 +146,7 @@ public partial class App
             { var p = await Script($"window.hikingGuideT10Test.location('{id:D}')"); var x = p.GetProperty("x").GetDouble(); var y = p.GetProperty("y").GetDouble() + offset; await Input("mouseMoved", x, y, modifiers: modifiers); await Input("mousePressed", x, y, right ? "right" : "left", right ? 2 : 1, modifiers); await Input("mouseReleased", x, y, right ? "right" : "left", modifiers: modifiers); await Task.Delay(500); }
             string Camera(JsonElement s) => s.GetProperty("camera").GetRawText();
             await Wait(s => s.GetProperty("trackIds").GetArrayLength() == 2, "两条轨迹未显示");
-            checks["版本与窗口标题一致"] = SoftwareIdentity.DisplayVersion == "V1.9.8" && window.Title.Contains(SoftwareIdentity.DisplayVersion);
+            checks["版本与窗口标题一致"] = SoftwareIdentity.DisplayVersion == "V2.0.0" && window.Title.Contains(SoftwareIdentity.DisplayVersion);
             var mapMenu=FavoritesPanel.Descendants<Menu>(window).Single().Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()=="地图");
             checks["地图菜单使用地图管理名称"]=mapMenu.Items.OfType<MenuItem>().Any(item=>item.Header?.ToString()=="地图管理")&&!mapMenu.Items.OfType<MenuItem>().Any(item=>item.Header?.ToString()=="图源管理");
             if (manual)

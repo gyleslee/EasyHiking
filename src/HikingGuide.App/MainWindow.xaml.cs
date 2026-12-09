@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -38,6 +38,7 @@ public sealed record P83TreeSmokeResult(
 public partial class MainWindow : Window
 {
     private bool _closeApproved;
+    private readonly TabItem _localTracksTab;
     private bool _closeInProgress;
     private BRouterSettingsWindow? _bRouterSettingsWindow;
     private DemDatabaseWindow? _demDatabaseWindow;
@@ -54,6 +55,11 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        var localTracks = new LocalTracks.LocalTrackPanel(viewModel);
+        _localTracksTab = new TabItem { Name = "LocalTracksTab", Header = "轨迹管理", Content = localTracks };
+        RegisterName(_localTracksTab.Name, _localTracksTab);
+        BottomTabs.Items.Add(_localTracksTab);
+        Closed += (_, _) => localTracks.Dispose();
         Loaded += (_, _) => RestorePanelLayout();
         viewModel.GuideEditsCommit = () => GuideWorkbench.CommitEdits();
         viewModel.AnalysisSelectionChanged += (_, _) => GuideWorkbench.SelectProject(viewModel.MapContextProject);
@@ -437,6 +443,7 @@ public partial class MainWindow : Window
         var item = FindAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
         if (item?.DataContext is NavigationNode node)
         {
+            if (node.IsEditableGeometry) _ = viewModel.Map.PrioritizeTrackLayerAsync("project");
             _navigationPointerSelection = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0 ? node : null;
             Dispatcher.BeginInvoke(() => _navigationPointerSelection = null, DispatcherPriority.Input);
             viewModel.UpdateProjectItemSelection(node, Keyboard.Modifiers, focusOnMap: false);
@@ -473,21 +480,9 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private void OnGuideTableSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (DataContext is MainViewModel viewModel && sender is DataGrid { SelectedItem: GuideTableRow row })
-            viewModel.SelectNavigationNode(new NavigationNode(row.Name, row.Node));
-    }
-
-    private void OnGuideTableDoubleClick(object sender, MouseButtonEventArgs e)
-    {
-        if (DataContext is MainViewModel viewModel && sender is DataGrid { SelectedItem: GuideTableRow row } &&
-            viewModel.EditMarkerCommand.CanExecute(row.Node))
-            viewModel.EditMarkerCommand.Execute(row.Node);
-    }
-
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (_themeWorkspace?.HandleKey(e)==true) return;
         if (DataContext is not MainViewModel viewModel) return;
         if (e.Key == Key.Escape && viewModel.Map.IsFavoriteDragging)
         { e.Handled = true; _ = viewModel.Map.SendFavoriteCommandAsync("CancelFavoriteDrag"); return; }
@@ -520,10 +515,13 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void OnManageMapSources(object sender, RoutedEventArgs e)
+    private void OnManageMapSources(object sender, RoutedEventArgs e) => OpenMapManager();
+
+    internal void OpenMapManager(bool showThemes = false, Guid? configurationId = null)
     {
         if (DataContext is not MainViewModel viewModel || System.Windows.Application.Current is not App app) return;
         var dialog = new MapSourceManagerWindow(app.GlobalSettingsService, app.MapSourceTestService, app.MapSourceTemplateService) { Owner = this };
+        if (showThemes) dialog.ShowCombinationThemes(configurationId);
         if (dialog.ShowDialog() == true)
         {
             viewModel.Map.RefreshMapSources();
@@ -534,7 +532,6 @@ public partial class MainWindow : Window
             }
         }
     }
-    internal void OpenMapManager()=>OnManageMapSources(this,new RoutedEventArgs());
 
     private void OnTrackDisplaySettings(object sender,RoutedEventArgs e) =>
         new TrackDisplaySettingsWindow(((App)System.Windows.Application.Current).GlobalSettingsService) {Owner=this}.ShowDialog();

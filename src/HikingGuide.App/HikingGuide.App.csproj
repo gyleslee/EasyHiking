@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
@@ -16,6 +16,17 @@
     <Resource Include="Assets\AppLogo.png" />
     <ProjectReference Include="..\HikingGuide.Application\HikingGuide.Application.csproj" />
     <ProjectReference Include="..\HikingGuide.Infrastructure\HikingGuide.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(GeoDeskToolDirectory)' != ''">
+    <Content Include="$(GeoDeskToolDirectory)\gol.exe;$(GeoDeskToolDirectory)\LICENSE.txt;$(GeoDeskToolDirectory)\README.txt">
+      <Link>GeoDesk\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
+  <ItemGroup Condition="'$(GeoDeskWorkerPath)' != ''">
+    <Content Include="$(GeoDeskWorkerPath)" Link="GeoDesk\EasyHikingGeoDeskWorker.exe"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4191.47" />
@@ -41,4 +52,16 @@
         Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(ResolvedFileToPublish.RelativePath)', '^runtimes[\\/](linux[^\\/]*|osx[^\\/]*|maccatalyst[^\\/]*|android[^\\/]*|ios[^\\/]*|tvos[^\\/]*|browser-wasm)[\\/]'))" />
     </ItemGroup>
   </Target>
+  <ItemGroup>
+    <Content Include="OfflineMapRuntime\**\*">
+      <Link>%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+    <Content Include="..\..\ThirdPartyNotices\Mapsforge\**\*">
+      <Link>ThirdPartyNotices\Mapsforge\%(RecursiveDir)%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
+  </ItemGroup>
 </Project>

@@ -782,7 +782,7 @@ public partial class ElevationAnalysisControl : UserControl
         AnalysisStatus.Text = $"距起点 {chainage / 1000:F2} km｜" +
             (RightPanel.Visibility == Visibility.Visible ? "" :
                 $"坡度 {FormatSlope(nearest.SlopePercent)}｜") +
-            $"纬度 {nearest.Coordinate.Latitude:F6}｜经度 {nearest.Coordinate.Longitude:F6}";
+            $"坐标 {CoordinateDisplay.Pair(nearest.Coordinate.Latitude, nearest.Coordinate.Longitude)}";
         var cursorKm = chainage / 1000;
         if (_leftCursor is not null)
         {

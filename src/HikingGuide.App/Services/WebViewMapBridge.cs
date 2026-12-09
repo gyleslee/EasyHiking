@@ -43,6 +43,7 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
         var shade=System.Text.Json.JsonSerializer.SerializeToElement(_terrainTiles.Configure(settings with{ContoursVisible=false}));
         var surface=app.TerrainTiles?.ConfigureGpuSurface(settings)??new{ready=false};
         return new{signature=shade.GetProperty("signature").GetString(),hillshadeSignature=shade.GetProperty("hillshadeSignature").GetString(),
+            hillshadeMaxZoom=shade.GetProperty("hillshadeMaxZoom").GetInt32(),
             hillshade=shade.GetProperty("hillshade").GetBoolean(),opacity=settings.HillshadeOpacity,
             contours=settings.ContoursVisible,surface,color=settings.ContourColor,contourOpacity=settings.ContourOpacity,
             majorEnabled=settings.MajorContoursEnabled,majorInterval=settings.MajorContourIntervalMeters,
@@ -137,8 +138,8 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
     public async Task SendAsync(string commandJson, CancellationToken cancellationToken = default)
     {
         if (webView.CoreWebView2 is null) return;
-        await webView.Dispatcher.InvokeAsync(() => webView.CoreWebView2.PostWebMessageAsJson(commandJson));
-        cancellationToken.ThrowIfCancellationRequested();
+        await webView.Dispatcher.InvokeAsync(() => webView.CoreWebView2.PostWebMessageAsJson(commandJson),
+            System.Windows.Threading.DispatcherPriority.Normal, cancellationToken);
     }
 
     public async Task CapturePreviewAsync(string outputPath, CancellationToken cancellationToken = default)
@@ -152,6 +153,49 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
         });
         await captureTask;
         cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    internal async Task<byte[]?> RenderThemeThumbnailAsync(string mime,byte[] bytes,CancellationToken cancellationToken)
+    {
+        var core=webView.CoreWebView2;
+        if(core is null || mime is not ("image/svg+xml" or "image/png") || bytes.Length>512*1024)return null;
+        string key="__themeThumbnail_"+Guid.NewGuid().ToString("N");
+        string url=System.Text.Json.JsonSerializer.Serialize("data:"+mime+";base64,"+Convert.ToBase64String(bytes));
+        await core.ExecuteScriptAsync($$"""
+            (() => {
+                const key = "{{key}}";
+                const state = window[key] = {done:false, png:null};
+                const image = new Image();
+                image.onerror = () => { state.done = true; };
+                image.onload = () => {
+                    try {
+                        const canvas = document.createElement("canvas");
+                        canvas.width = canvas.height = 88;
+                        const scale = Math.min(76 / image.naturalWidth, 76 / image.naturalHeight);
+                        const width = image.naturalWidth * scale, height = image.naturalHeight * scale;
+                        canvas.getContext("2d").drawImage(image, (88 - width) / 2, (88 - height) / 2, width, height);
+                        state.png = canvas.toDataURL("image/png").split(",")[1];
+                    } finally { state.done = true; }
+                };
+                image.src = {{url}};
+            })()
+            """);
+        try
+        {
+            for(int attempt=0;attempt<12;attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string result=await core.ExecuteScriptAsync($"window.{key}?.done ? (window.{key}.png ?? \"\") : null");
+                if(result!="null")
+                {
+                    var png=System.Text.Json.JsonSerializer.Deserialize<string>(result);
+                    return string.IsNullOrEmpty(png)?null:Convert.FromBase64String(png);
+                }
+                await Task.Delay(25,cancellationToken);
+            }
+            return null;
+        }
+        finally { await core.ExecuteScriptAsync($"delete window.{key}"); }
     }
 
     public void SetActiveMapSource(MapSourceDefinition? source)
@@ -174,12 +218,19 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
     }
 
     public void ClearMediaThumbnails() => _mediaThumbnails.Clear();
+    internal event Action<System.Text.Json.JsonElement>? ThemeFeatureSelected;
 
     private void OnWebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
         try
         {
             using var packet=System.Text.Json.JsonDocument.Parse(args.WebMessageAsJson);
+            if(packet.RootElement.TryGetProperty("type",out var themeType)&&themeType.GetString()=="ThemeEditorFeature")
+            {
+                if (Uri.TryCreate(args.Source,UriKind.Absolute,out var source) && source.Host=="hikingguide.local")
+                    ThemeFeatureSelected?.Invoke(packet.RootElement.Clone());
+                return;
+            }
             if(packet.RootElement.TryGetProperty("type",out var keyboardType)&&keyboardType.GetString()=="MapKeyboardFocus")
             {
                 _mapKeyboardActive=packet.RootElement.TryGetProperty("active",out var active)&&active.ValueKind==System.Text.Json.JsonValueKind.True;
@@ -215,11 +266,30 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
                     ((App)System.Windows.Application.Current).TerrainTiles?.SetWorkReady(revision,ready.GetBoolean());
                 return;
             }
-            if(packet.RootElement.TryGetProperty("type",out var type)&&type.GetString()=="TerrainViewport")
+            if (packet.RootElement.TryGetProperty("type", out var type) && type.GetString() == "OfflineTileFocus")
+            {
+                var focus = packet.RootElement;
+                if (focus.TryGetProperty("longitude", out var lng) && lng.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                    focus.TryGetProperty("latitude", out var lat) && lat.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                    lng.TryGetDouble(out var longitude) && lat.TryGetDouble(out var latitude))
+                {
+                    var app = (App)System.Windows.Application.Current;
+                    app.GeoDeskTiles?.SetRenderFocus(longitude, latitude);
+                    app.MapsforgeTiles?.SetRenderFocus(longitude, latitude);
+                }
+                return;
+            }
+            if(type.ValueKind == System.Text.Json.JsonValueKind.String && type.GetString()=="TerrainViewport")
             {
                 var bounds=packet.RootElement.TryGetProperty("payload",out var nested)?nested:packet.RootElement;
                 if(bounds.TryGetProperty("west",out var w)&&w.TryGetDouble(out var west)&&bounds.TryGetProperty("south",out var s)&&s.TryGetDouble(out var south)&&bounds.TryGetProperty("east",out var e)&&e.TryGetDouble(out var east)&&bounds.TryGetProperty("north",out var n)&&n.TryGetDouble(out var north))
-                {_terrainTiles?.SetViewport(west,south,east,north);((App)System.Windows.Application.Current).OsmRoads.SetViewport(west,south,east,north);}
+                {
+                    _terrainTiles?.SetViewport(west,south,east,north);
+                    var app = (App)System.Windows.Application.Current;
+                    app.OsmRoads.SetViewport(west,south,east,north);
+                    app.GeoDeskTiles?.SetViewport(west,south,east,north);
+                    app.MapsforgeTiles?.SetViewport(west,south,east,north);
+                }
                 return;
             }
         }
@@ -283,6 +353,36 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
 
     private void OnWebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs args)
     {
+        if (Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var themeUri) && themeUri.Host == "hikingguide-theme.local")
+        {
+            var parts = themeUri.AbsolutePath.Trim('/').Split('/');
+            var asset = themeUri.Scheme == "https" && args.Request.Method == "GET" && parts.Length == 2 &&
+                parts.All(part => part.Length == 64 && part.All(Uri.IsHexDigit))
+                ? ((App)System.Windows.Application.Current).ActiveVectorThemes?.GetAsset(parts[0], parts[1])
+                : null;
+            args.Response = webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                new MemoryStream(asset?.Bytes ?? [], false), asset is null ? 404 : 200,
+                asset is null ? "Not Found" : "OK", $"Content-Type: {asset?.Mime ?? "text/plain"}\r\n" +
+                "Access-Control-Allow-Origin: https://hikingguide.local\r\nX-Content-Type-Options: nosniff\r\n" +
+                "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nCache-Control: private,max-age=31536000");
+            return;
+        }
+        if (Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var vectorUri) && vectorUri.Host == "hikingguide-geodesk.local")
+        {
+            var deferral = args.GetDeferral();
+            _ = ServeGeoDeskAsync(args, vectorUri, deferral);
+            return;
+        }
+        if (vectorUri?.Host == "hikingguide-mapsforge.local")
+        {
+            _ = ServeMapsforgeAsync(args, vectorUri, args.GetDeferral());
+            return;
+        }
+        if(vectorUri?.Host=="hikingguide-mounted.local")
+        {
+            _=ServeMountedAsync(args,vectorUri,args.GetDeferral());
+            return;
+        }
         if(Uri.TryCreate(args.Request.Uri,UriKind.Absolute,out var roadUri)&&roadUri.Host=="hikingguide-roads.local")
         {var deferral=args.GetDeferral();_=ServeRoadsAsync(args,roadUri,deferral);return;}
         if(Uri.TryCreate(args.Request.Uri,UriKind.Absolute,out var terrainUri)&&terrainUri.Host=="hikingguide-terrain.local")

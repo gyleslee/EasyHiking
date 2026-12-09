@@ -43,10 +43,11 @@ public sealed class ProjectFileService : IProjectFileService
         {
             lock (project)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var validation = _validator.Validate(project);
                 if (!validation.IsValid)
-                    throw new ProjectFileException("项目数据未通过完整性检查：" + string.Join("；", validation.Errors));
-                snapshot = CreateSnapshot(project);
+                    throw new ProjectFileException("项目数据未通过完整性检查：" + string.Join("；", validation.Errors.Distinct()));
+                snapshot = CreateSnapshot(project, cancellationToken);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not ProjectFileException)
@@ -303,14 +304,19 @@ public sealed class ProjectFileService : IProjectFileService
         }
     }
 
-    private static ProjectArchiveSnapshot CreateSnapshot(HikingProject project)
+    private static ProjectArchiveSnapshot CreateSnapshot(HikingProject project, CancellationToken cancellationToken)
     {
         // UI 和后台保存均以 project 为同步边界；快照完成后 ZIP I/O 不再访问活动项目对象。
         lock (project)
         {
             project.GuideData.Validate();
             var now = DateTimeOffset.UtcNow;
-            var trackBytes = project.Tracks.ToDictionary(track => track.Id, Serialize);
+            var trackBytes = new Dictionary<Guid, byte[]>(project.Tracks.Count);
+            foreach (var track in project.Tracks)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                trackBytes.Add(track.Id, Serialize(track));
+            }
             var document = new ProjectDocument
             {
                 Id = project.Id, Name = project.Name, Description = project.Description,

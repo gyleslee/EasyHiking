@@ -1,4 +1,4 @@
-﻿namespace HikingGuide.Core.Models;
+namespace HikingGuide.Core.Models;
 
 /// <summary>软件级设置模型，不进入 .hikeproj 项目容器。</summary>
 public sealed class GlobalSettings
@@ -10,6 +10,9 @@ public sealed class GlobalSettings
     public List<MapSourceDefinition> MapSources { get; set; } = [];
     public Guid? DefaultMapSourceId { get; set; }
     public GlobalMapLayerStackSettings? MapLayerStack { get; set; }
+    public int GeoDeskCacheCapacityMb { get; set; } = 1024;
+    public int MapsforgeCacheCapacityMb { get; set; } = 512;
+    public string? GeoDeskCacheDirectory { get; set; }
     public OfflineTerrainSettings OfflineTerrain { get; set; } = new();
     public OsmRoadSettings OsmRoads {get;set;}=new();
     public Terrain3DSettings? Terrain3D { get; set; }
@@ -25,6 +28,8 @@ public sealed class GlobalSettings
     public bool FirstRunSetupCompleted { get; set; }
     public MainWindowPanelLayout? PanelLayout { get; set; } = MainWindowPanelLayout.Default;
     public PanelVisibilitySettings PanelVisibility { get; set; } = new();
+    public Dictionary<string, double> MountedMapColumnWidths { get; set; } = [];
+    public Dictionary<string, int> MountedMapColumnOrder { get; set; } = [];
     public Dictionary<string, double> GuideTableColumnWidths { get; set; } = [];
 }
 
@@ -38,11 +43,12 @@ public sealed record PanelVisibilitySettings
     public bool Planning { get; init; } = true;
     public bool Analysis { get; init; } = true;
     public bool Favorites { get; init; } = true;
+    public bool LocalTracks { get; init; } = true;
     public bool Status { get; init; } = true;
     [System.Text.Json.Serialization.JsonIgnore]
     public bool AnyUpper => Project || Map || Properties;
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool AnyBottom => Guide || Planning || Analysis || Favorites;
+    public bool AnyBottom => Guide || Planning || Analysis || Favorites || LocalTracks;
 }
 
 /// <summary>只保存软件面板比例，不进入项目文件；比例适配不同窗口/屏幕大小。</summary>

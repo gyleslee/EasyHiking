@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -37,6 +37,7 @@ public sealed class DemTerrainTiles : IDisposable
     private OfflineTerrainSettings _settings = new();
     private string _signature = "";
     private string _shadeSignature="";
+    private int _shadeMaxZoom = 16;
     private sealed record RenderResult(byte[] Png,byte[] Labels);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,Lazy<Task<RenderResult>>> _artifacts=new();
     private sealed record Viewport(double West,double South,double East,double North);
@@ -72,6 +73,14 @@ public sealed class DemTerrainTiles : IDisposable
         settings = settings is {IsValid:true} ? settings : new();
         var database = settings.DemDatabaseId is {} id ? _catalog.Databases.FirstOrDefault(d=>d.Id==id) : null;
         var gridIdentity=$"{settings.DemDatabaseId}/{database?.Fingerprint}";
+        if (gridIdentity != _gridIdentity && database is not null)
+        {
+            var entries = _catalog.GetEntries(database.Id)
+                .Where(entry => double.IsFinite(entry.ResolutionMeters) && entry.ResolutionMeters > 0).ToArray();
+            _shadeMaxZoom = entries.Length == 0 ? 16 : HillshadeOverlay.MaxTileZoom(
+                entries.Max(entry => entry.ResolutionMeters),
+                entries.Max(entry => Math.Max(Math.Abs(entry.Wgs84Coverage.MinLatitude), Math.Abs(entry.Wgs84Coverage.MaxLatitude))));
+        }
         if(gridIdentity!=_gridIdentity||(!settings.ContoursVisible&&!settings.HillshadeVisible))
         {var old=_sampling;_sampling=new();old.Cancel();_grids.Clear();_gridIdentity=gridIdentity;}
         var signature = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
@@ -87,7 +96,7 @@ public sealed class DemTerrainTiles : IDisposable
         _cache.Configure(HillshadeCacheId,(long)settings.HillshadeCacheMb*1024*1024);
         var ready=database is {Status:DemDatabaseStatus.Ready} && Directory.Exists(database.RootPath);
         LastError=ready?"":"请选择已挂载且可读取的DEM数据库。";
-        return new {signature,hillshadeSignature=shadeSignature,screenAlignedLabels=settings.ScreenAlignedLabels,color=settings.ContourColor,contours=ready&&settings.ContoursVisible,hillshade=ready&&settings.HillshadeVisible,opacity=settings.HillshadeOpacity,contourOpacity=settings.ContourOpacity};
+        return new {signature,hillshadeSignature=shadeSignature,hillshadeMaxZoom=_shadeMaxZoom,screenAlignedLabels=settings.ScreenAlignedLabels,color=settings.ContourColor,contours=ready&&settings.ContoursVisible,hillshade=ready&&settings.HillshadeVisible,opacity=settings.HillshadeOpacity,contourOpacity=settings.ContourOpacity};
         }
     }
 
@@ -143,7 +152,7 @@ public sealed class DemTerrainTiles : IDisposable
         return (await _cache.GetAsync(cacheId,key,capacity,Generate,token).ConfigureAwait(false)).Bytes;
     }
 
-    // One-cell halo: hillshade derivatives and contours agree on adjoining world-grid boundaries.
+    // Use world-grid samples beyond each tile so the shadow filter shares the same neighbors at seams.
     private async Task<double?[,]> GetGridAsync(Guid dem,string identity,int z,int x,int y,CancellationToken token)
     {
         var key=$"{identity}/{z}/{x}/{y}";
@@ -155,10 +164,11 @@ public sealed class DemTerrainTiles : IDisposable
     private double?[,] ReadGrid(Guid dem,int z,int x,int y,CancellationToken token)
     {
         const int n=TerrainTileMath.GridCells;
-        var grid=new double?[n+3,n+3];
-        var longitudes=Enumerable.Range(-1,n+3).Select(gx=>{var lon=TerrainTileMath.Coordinate(z,x,y,gx,0).Longitude;return ((lon+180)%360+360)%360-180;}).ToArray();
-        var coordinates=new GeoCoordinate[n+3];
-        for(var gy=-1;gy<=n+1;gy++)
+        const int halo = HillshadeOverlay.ElevationHalo;
+        var grid=new double?[n+1+2*halo,n+1+2*halo];
+        var longitudes=Enumerable.Range(-halo,n+1+2*halo).Select(gx=>{var lon=TerrainTileMath.Coordinate(z,x,y,gx,0).Longitude;return ((lon+180)%360+360)%360-180;}).ToArray();
+        var coordinates=new GeoCoordinate[longitudes.Length];
+        for(var gy=-halo;gy<=n+halo;gy++)
         {
             EnsureInView(z,x,y,token);
             var latitude=TerrainTileMath.Coordinate(z,x,y,0,gy).Latitude;
@@ -170,7 +180,7 @@ public sealed class DemTerrainTiles : IDisposable
                 if(sample.Status is DemSampleStatus.DatabaseDisconnected or DemSampleStatus.InvalidUnit)
                     throw new IOException("DEM不可读取或高程单位未确认，请在DEM管理中检查。");
                 if(sample.Status==DemSampleStatus.NoData && sample.QualityFlag is {Length:>0})throw new IOException("DEM读取失败，请检查文件完整性后重新扫描数据库。");
-                grid[gy+1,i]=sample.ElevationMeters;
+                grid[gy+halo,i]=sample.ElevationMeters;
             }
         }
         Interlocked.Increment(ref _sampledGrids);return grid;
@@ -179,35 +189,28 @@ public sealed class DemTerrainTiles : IDisposable
     {
         const int n=TerrainTileMath.GridCells;
         using var bitmap=new SKBitmap(512,512,SKColorType.Rgba8888,SKAlphaType.Premul);
-        using var canvas=new SKCanvas(bitmap);canvas.Clear(SKColors.Transparent);
         var outputLabels=new List<object>();
         if(contour) throw new OperationCanceledException("旧CPU等高线显示入口已停用。");
         else
         {
-            // 在网格节点上计算，含相邻瓦片共用的最后一行/列；半像素源矩形保持世界坐标对齐。
-            using var shade=new SKBitmap(n+1,n+1,SKColorType.Rgba8888,SKAlphaType.Premul);
-            shade.Erase(SKColors.Transparent);
-            for(var gy=0;gy<=n;gy++)
+            const int halo = HillshadeOverlay.ElevationHalo;
+            int rows = grid.GetLength(0) - 2;
+            var lighting = new double[rows,rows];
+            for (int row = 1; row <= rows; row++)
             {
                 token.ThrowIfCancellationRequested();
-                var step=TerrainTileMath.GroundStep(z,TerrainTileMath.Coordinate(z,x,y,0,gy).Latitude);
-                for(var gx=0;gx<=n;gx++)
+                var step = TerrainTileMath.GroundStep(z,TerrainTileMath.Coordinate(z,x,y,0,row-halo).Latitude);
+                for (int col = 1; col <= rows; col++)
                 {
-                    var row=gy+1;var col=gx+1;
-                    if(grid[row,col] is null||grid[row,col-1] is not {} w||grid[row,col+1] is not {} e||grid[row-1,col] is not {} north||grid[row+1,col] is not {} south)continue;
-                    var alpha=(byte)Math.Round(255*HillshadeOverlay.Opacity(w,e,north,south,step));
-                    shade.SetPixel(gx,gy,new SKColor(0,0,0,alpha));
+                    lighting[row-1,col-1] = grid[row,col] is not null &&
+                        grid[row,col-1] is { } west && grid[row,col+1] is { } east &&
+                        grid[row-1,col] is { } north && grid[row+1,col] is { } south
+                        ? HillshadeOverlay.Deficit(west,east,north,south,step)
+                        : double.NaN;
                 }
             }
-            using var image=SKImage.FromBitmap(shade);
-            var source=new SKRect(.5f,.5f,n+.5f,n+.5f);
-            var destination=new SKRect(0,0,512,512);
-#if WIN7_COMPAT
-            using var filter=new SKPaint{FilterQuality=SKFilterQuality.Low};
-            canvas.DrawImage(image,source,destination,filter);
-#else
-            canvas.DrawImage(image,source,destination,new SKSamplingOptions(SKFilterMode.Linear,SKMipmapMode.None));
-#endif
+            var pixels = HillshadeOverlay.Rasterize(lighting,n,bitmap.Width,token);
+            System.Runtime.InteropServices.Marshal.Copy(pixels,0,bitmap.GetPixels(),pixels.Length);
         }
         using var png=SKImage.FromBitmap(bitmap);using var encoded=png.Encode(SKEncodedImageFormat.Png,100);return new(encoded.ToArray(),JsonSerializer.SerializeToUtf8Bytes(outputLabels));
     }

@@ -1,8 +1,10 @@
+using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
 using HikingGuide.Application.TrackFiles;
 using HikingGuide.Core.Geometry;
 using HikingGuide.Core.Models;
+using HikingGuide.Core.Services;
 using HikingGuide.Application.Media;
 
 namespace HikingGuide.Infrastructure.TrackFiles;
@@ -84,13 +86,53 @@ public sealed class KmlTrackImporter(IImageDecodeValidator? imageValidator = nul
                     var nextPath = folderName is null
                         ? folderPath
                         : folderPath.Concat([folderName]).ToArray();
+                    var firstTrack = result.Tracks.Count;
                     ParseContainer(child, nextPath, sourceFile, result, embeddedImageResolver, cancellationToken);
+                    if (container is XElement document && IsTbuluRecordedTrackFolder(document, child))
+                        GroupTbuluTrackParts(document, result, firstTrack);
                     break;
                 case "Placemark":
                     ParsePlacemark(child, folderPath, sourceFile, result, embeddedImageResolver, cancellationToken);
                     break;
             }
         }
+    }
+
+    private static bool IsTbuluRecordedTrackFolder(XElement document, XElement folder)
+    {
+        if (document.Name.LocalName != "Document" || (string?)document.Attribute("id") != "TbuluKmlVersion2" ||
+            (string?)folder.Attribute("id") != "TbuluTrackFolder" ||
+            XmlSupport.Child(document, "ExtendedData") is not { } extendedData ||
+            string.IsNullOrWhiteSpace(BusinessValue(extendedData, "TrackId"))) return false;
+
+        var entries = folder.Elements().Where(element => element.Name.LocalName != "name").ToArray();
+        XName gxTrack = XName.Get("Track", "http://www.google.com/kml/ext/2.2");
+        return entries.Length > 1 && entries.All(entry => entry.Name.LocalName == "Placemark" &&
+            entry.Elements(gxTrack).Count() == 1 && entry.Descendants().Count(element =>
+                element.Name == gxTrack || element.Name.LocalName is "LineString" or "Point") == 1);
+    }
+
+    private static void GroupTbuluTrackParts(XElement document, TrackImportResult result, int firstTrack)
+    {
+        var count = result.Tracks.Count - firstTrack;
+        if (count < 2) return;
+
+        var combined = result.Tracks[firstTrack];
+        var sectionId = combined.Segments[0].Id;
+        // Keep the original recorded boundaries, so distance and rendering do not bridge pauses.
+        for (var index = firstTrack; index < result.Tracks.Count; index++)
+        {
+            var part = result.Tracks[index];
+            var segment = part.Segments.Single();
+            segment.Name = part.Name;
+            // A recording has one logical section even when it has multiple physical parts.
+            segment.SplitSectionId = sectionId;
+            if (index != firstTrack) combined.Segments.Add(segment);
+        }
+        combined.Name = XmlSupport.ChildValue(document, "name") ?? combined.Name;
+        combined.Description = XmlSupport.ReadRichContent(document, "description") ?? combined.Description;
+        combined.Metadata[TrackKilometerService.RouteKindKey] = "route";
+        result.Tracks.RemoveRange(firstTrack + 1, count - 1);
     }
 
     private void ParsePlacemark(
@@ -131,6 +173,7 @@ public sealed class KmlTrackImporter(IImageDecodeValidator? imageValidator = nul
             PreservePlacemarkMetadata(placemark, track.Metadata, folderPath);
             var trackKey = BusinessValue(placemark, "hg:trackKey");
             if (trackKey is not null) track.Metadata["hg:trackKey"] = trackKey;
+            var pointTimes = ReadPointTimes(placemark, lineStrings.Length);
 
             for (var lineIndex = 0; lineIndex < lineStrings.Length; lineIndex++)
             {
@@ -200,6 +243,8 @@ public sealed class KmlTrackImporter(IImageDecodeValidator? imageValidator = nul
                             SourceElevation = coordinate.Altitude
                         });
                     }
+                    if (pointTimes.TryGetValue(lineIndex, out var times))
+                        ApplyPointTimes(segment, times, cancellationToken);
                 }
 
                 track.Segments.Add(segment);
@@ -316,8 +361,42 @@ public sealed class KmlTrackImporter(IImageDecodeValidator? imageValidator = nul
                         Caption = reference.Caption
                     });
                 }
+                else result.LocalImageReferences.Add((waypoint.Id, reference.Value));
             }
         }
+    }
+
+    private static Dictionary<int, string> ReadPointTimes(XElement placemark, int segmentCount)
+    {
+        var times = new Dictionary<int, string>();
+        foreach (var extendedData in XmlSupport.Children(placemark, "ExtendedData"))
+        foreach (var item in XmlSupport.Children(extendedData, "Data"))
+        {
+            var name = (string?)item.Attribute("name");
+            if (name is not null && name.StartsWith(ProjectMergedExportService.KmlPointTimesPrefix, StringComparison.Ordinal) &&
+                int.TryParse(name.AsSpan(ProjectMergedExportService.KmlPointTimesPrefix.Length),
+                    NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < segmentCount &&
+                XmlSupport.ChildValue(item, "value") is { } value)
+                times.TryAdd(index, value);
+        }
+        return times;
+    }
+
+    private static void ApplyPointTimes(TrackSegment segment, string value, CancellationToken token)
+    {
+        var fields = value.Split('|', segment.Points.Count + 1);
+        if (fields.Length != segment.Points.Count) return;
+        var times = new DateTimeOffset?[fields.Length];
+        for (var index = 0; index < fields.Length; index++)
+        {
+            if ((index & 1023) == 0) token.ThrowIfCancellationRequested();
+            if (fields[index].Length == 0) continue;
+            if (!DateTimeOffset.TryParseExact(fields[index], "o", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var time)) return;
+            times[index] = time;
+        }
+        for (var index = 0; index < times.Length; index++)
+            segment.Points[index].Timestamp = times[index];
     }
 
     private static IEnumerable<string?> ExplicitMarkerValues(XElement placemark)

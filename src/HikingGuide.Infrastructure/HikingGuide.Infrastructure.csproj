@@ -9,6 +9,9 @@
     <ProjectReference Include="..\HikingGuide.Core\HikingGuide.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Maps\Themes\LocusMapTagMapping.xml" LogicalName="LocusMapTagMapping.xml" />
+    <EmbeddedResource Include="Maps\Mapsforge\ChinaPrefectureNames.txt" LogicalName="ChinaPrefectureNames.txt" />
+    <EmbeddedResource Include="Maps\GeoDesk\HikingRouteAdminBoundaries.geojsonl.gz" LogicalName="HikingRouteAdminBoundaries.geojsonl.gz" />
     <Content Include="Templates\攻略数据模板.xlsx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

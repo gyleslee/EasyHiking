@@ -32,6 +32,11 @@ public partial class MapView : UserControl
     private async void OnLoaded(object sender, RoutedEventArgs e) => await AttachAsync();
     private void OnOpenMapManager(object sender,RoutedEventArgs e)
     {if(Window.GetWindow(this) is MainWindow window)window.OpenMapManager();}
+
+    private void OnOpenThemeManager(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is MainWindow window) window.OpenMapManager(showThemes: true);
+    }
     private async void OnToggleTerrain(object sender,RoutedEventArgs e)
     {try{if(DataContext is MapViewModel vm)await vm.ToggleTerrainAsync();}catch(Exception error){MessageBox.Show(Window.GetWindow(this),"无法切换3D地图："+error.Message,"3D地图");}}
     private async void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e) => await AttachAsync();
@@ -70,7 +75,7 @@ public partial class MapView : UserControl
             ShowTrackMenu(value);
             return;
         }
-        var coordinate = $"{value.Latitude.Value:F8}, {value.Longitude.Value:F8}";
+        var coordinate = CoordinateDisplay.Pair(value.Latitude.Value, value.Longitude.Value);
         var menu = new ContextMenu();
         AddFavoriteAt(menu, value);
         if (DataContext is MapViewModel viewModel)
@@ -84,7 +89,7 @@ public partial class MapView : UserControl
             menu.Items.Add(new Separator());
         }
         var copy = new MenuItem { Header = $"复制经纬度（{coordinate}）" };
-        copy.Click += (_, _) => Clipboard.SetText(coordinate);
+        copy.Click += (_, _) => Clipboard.SetText(FormattableString.Invariant($"{value.Latitude.Value:F8}, {value.Longitude.Value:F8}"));
         menu.Items.Add(copy);
         AddWeather(menu, value);
         OpenAtMapPosition(menu, value);
@@ -110,6 +115,16 @@ public partial class MapView : UserControl
         var menu = new ContextMenu();
         ActiveTrackMenuForAutomation = menu;
         menu.Tag = value;
+        if (Window.GetWindow(this) is MainWindow searchWindow)
+        {
+            var search = new MenuItem { Header = "搜索沿途地物" };
+            search.Click += async (_, _) =>
+            {
+                if (ReferenceEquals(main.MapContextProject, project) && map.IsTrackMapContextCurrent(value))
+                    await searchWindow.ShowTrackSearchAsync(track);
+            };
+            menu.Items.Add(search);
+        }
         AddFavoriteAt(menu, value);
         Add("在此添加普通标注", main.AddWaypointOnTrackCommand, value);
         Add("在此添加攻略节点", main.AddGuideOnTrackCommand, value);
@@ -217,6 +232,13 @@ public partial class MapView : UserControl
 
     private void OpenAtMapPosition(ContextMenu menu, MapEventMessage value)
     {
+        if (Window.GetWindow(this) is MainWindow window && value.Latitude is double latitude && value.Longitude is double longitude)
+        {
+            var center = new HikingGuide.Core.Geometry.GeoCoordinate(latitude, longitude);
+            var explore = new MenuItem { Header = "探索周边地物" };
+            explore.Click += async (_, _) => await window.ShowNearbySearchAsync(center);
+            menu.Items.Insert(0, explore);
+        }
         ActiveMapMenuForAutomation=menu;
         menu.PlacementTarget = MapWebView;
         menu.Placement = PlacementMode.RelativePoint;

@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using HikingGuide.Application.Projects;
 using HikingGuide.Application.Guides;
+using HikingGuide.Application.TrackEditing;
 using HikingGuide.Core.Geometry;
 using HikingGuide.Core.Models;
 using HikingGuide.Infrastructure.Projects;
@@ -85,6 +86,49 @@ public sealed class ProjectFileServiceTests : IDisposable
         Assert.NotEqual(workspace.OpenProjects[0].ContextId, workspace.OpenProjects[1].ContextId);
         Assert.True(workspace.Activate(workspace.OpenProjects[0].ContextId));
         Assert.Same(first, workspace.CurrentProject);
+    }
+
+    [Fact]
+    public async Task PlannedDemElevation_RoundTripsForNewAndContinuedTracks()
+    {
+        var project = CreateProject("规划高程");
+        var recorded = CreateTrack("原始轨迹", 30, 110);
+        recorded.StartPoint!.SourceElevation = 89;
+        project.AddTrack(recorded);
+
+        var planned = CreateTrack("新规划", 31, 111);
+        var extension = CreateTrack("继续规划", 32, 112);
+        foreach (var point in new[] { planned, extension }.SelectMany(track => track.Segments[0].Points))
+        {
+            point.IsInsertedByEditor = true;
+            point.SourceElevation = 123.5;
+            point.SourceElevationFromDem = true;
+        }
+        project.AddTrack(planned);
+        new TrackEditService().PrepareAppend(project, recorded, extension).Apply();
+
+        var path = Output("规划高程.hikeproj");
+        await _service.SaveAsync(project, path, false);
+        var restored = await _service.LoadAsync(path);
+        var points = restored.Tracks.SelectMany(track => track.Segments).SelectMany(segment => segment.Points).ToArray();
+        var demPoints = points.Where(point => point.SourceElevationFromDem).ToArray();
+        Assert.Equal(4, demPoints.Length);
+        Assert.All(demPoints, point =>
+        {
+            Assert.Equal(123.5, point.SourceElevation);
+            Assert.Null(point.Timestamp);
+        });
+        Assert.Contains(points, point => point.SourceElevation == 89 && !point.SourceElevationFromDem);
+
+        demPoints[0].Timestamp = DateTimeOffset.UtcNow;
+        var invalidTime = await Assert.ThrowsAsync<ProjectFileException>(() =>
+            _service.SaveAsync(restored, path, false));
+        Assert.Contains("未经记录的时间", invalidTime.Message);
+        demPoints[0].Timestamp = null;
+        demPoints[0].SourceElevationFromDem = false;
+        var unknownElevation = await Assert.ThrowsAsync<ProjectFileException>(() =>
+            _service.SaveAsync(restored, path, false));
+        Assert.Contains("来源不明的高程", unknownElevation.Message);
     }
 
     [Fact]

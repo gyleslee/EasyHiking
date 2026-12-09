@@ -6,6 +6,36 @@ namespace HikingGuide.Infrastructure.Tests;
 public sealed class GpxTrackFileTests
 {
     [Fact]
+    public async Task Import_PlannedRoute_PreservesOrderedRoutePoints()
+    {
+        using var context = new TrackFileTestContext();
+        var file = context.OutputPath("route.gpx");
+        await File.WriteAllTextAsync(file, """
+            <gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="test">
+              <rte><name>手绘路线</name>
+                <rtept lat="23.1" lon="113.1"><ele>99</ele></rtept>
+                <rtept lat="23.2" lon="113.2"/>
+              </rte>
+              <trk><name>记录轨迹</name><trkseg>
+                <trkpt lat="23.3" lon="113.3"/>
+                <trkpt lat="23.4" lon="113.4"/>
+              </trkseg></trk>
+            </gpx>
+            """);
+
+        var result = await context.Service.ImportAsync(file);
+
+        Assert.True(result.IsSuccess);
+        Assert.Equal(new[] { "手绘路线", "记录轨迹" }, result.Tracks.Select(track => track.Name));
+        var route = result.Tracks[0];
+        Assert.Equal(2, Assert.Single(route.Segments).Points.Count);
+        Assert.Equal(23.1, route.StartPoint?.Latitude);
+        Assert.Equal(23.2, route.EndPoint?.Latitude);
+        Assert.Equal(99d, route.StartPoint?.SourceElevation);
+        Assert.True(route.GetTotalLength() > 0);
+    }
+
+    [Fact]
     public async Task Import_SingleTrack_PreservesOrderAndCalculatesDistance()
     {
         using var context = new TrackFileTestContext();

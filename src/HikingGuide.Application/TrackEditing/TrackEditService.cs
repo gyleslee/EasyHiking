@@ -316,6 +316,7 @@ public sealed partial class TrackEditService
             duplicate.IsInsertedByEditor = true;
             duplicate.IsCoordinateEdited = true;
             duplicate.SourceElevation = null; duplicate.Timestamp = null; duplicate.DemElevation = null;
+            duplicate.SourceElevationFromDem = false;
             second.Points.Add(duplicate);
             second.Points.AddRange(segment.Points.Skip(startPointIndex + 2));
             mapping[new(b.Id, segment.Points[startPointIndex + 2].Id)] =
@@ -586,6 +587,7 @@ public sealed partial class TrackEditService
     {
         Id = point.Id, Latitude = point.Latitude, Longitude = point.Longitude,
         SourceElevation = point.SourceElevation, DemElevation = point.DemElevation,
+        SourceElevationFromDem = point.SourceElevationFromDem,
         Timestamp = point.Timestamp, DistanceFromStart = point.DistanceFromStart,
         IsInsertedByEditor = point.IsInsertedByEditor,
         IsCoordinateEdited = point.IsCoordinateEdited,

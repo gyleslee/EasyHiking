@@ -433,7 +433,8 @@ public partial class App
         await CaptureT10ElementAsync(content, window.Background ?? Brushes.White, path);
     }
 
-    private static async Task CaptureT10ElementAsync(FrameworkElement content, Brush background, string path)
+    private static async Task CaptureT10ElementAsync(FrameworkElement content, Brush background, string path,
+        bool cropParentOffset = false)
     {
         content.UpdateLayout();
         var offset = VisualTreeHelper.GetOffset(content);
@@ -467,7 +468,11 @@ public partial class App
             foreach (var (image, bounds) in webImages) drawing.DrawImage(image, bounds);
         }
         var result = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32); result.Render(composite);
-        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(result));
+        BitmapSource capture = cropParentOffset
+            ? new CroppedBitmap(result, new Int32Rect((int)left, (int)top,
+                width - (int)left, height - (int)top))
+            : result;
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(capture));
         await using var output = File.Create(path); encoder.Save(output);
     }
 }

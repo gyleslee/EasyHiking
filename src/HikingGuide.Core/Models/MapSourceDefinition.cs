@@ -17,6 +17,23 @@ public sealed class MapSourceDefinition
     public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "未命名图源";
     public string UrlTemplate { get; set; } = "";
+    public Guid? GeoDeskConfigurationId { get; set; }
+    public Guid? MapsforgeConfigurationId { get; set; }
+    public Guid? UnifiedCombinationId { get; set; }
+    public bool ManagedMountedFile { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool LocalAvailable { get; set; } = true;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Guid? VectorConfigurationId => MapsforgeConfigurationId ?? GeoDeskConfigurationId ?? (OfflineHasVector ? OfflineCollectionId : null);
+    public Guid? OfflineCollectionId { get; set; }
+    public bool OfflineHasVector { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsLegacyMapCombination { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string SelectorName => UnifiedCombinationId.HasValue || IsLegacyMapCombination ? "（组合）" + Name :
+        Id == Guid.Empty ? Name : Name + (IsLocalCollection ? "（离线）" : "（在线）");
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsLocalCollection => UnifiedCombinationId.HasValue || OfflineCollectionId.HasValue || VectorConfigurationId.HasValue;
     public MapSourceCoordinateSystem CoordinateSystem { get; set; } = MapSourceCoordinateSystem.Wgs84;
     [System.Text.Json.Serialization.JsonIgnore]
     public string CoordinateSystemText => CoordinateSystem switch
@@ -48,6 +65,14 @@ public sealed class MapSourceDefinition
         Id = Id,
         Name = Name,
         UrlTemplate = UrlTemplate,
+        GeoDeskConfigurationId = GeoDeskConfigurationId,
+        MapsforgeConfigurationId = MapsforgeConfigurationId,
+        UnifiedCombinationId = UnifiedCombinationId,
+        ManagedMountedFile = ManagedMountedFile,
+        LocalAvailable = LocalAvailable,
+        IsLegacyMapCombination = IsLegacyMapCombination,
+        OfflineCollectionId = OfflineCollectionId,
+        OfflineHasVector = OfflineHasVector,
         CoordinateSystem = CoordinateSystem,
         CacheCapacityMb = CacheCapacityMb,
         MinZoom = MinZoom,

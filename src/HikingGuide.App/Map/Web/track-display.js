@@ -1,6 +1,11 @@
 // Appearance only: filters and paint share the existing full-precision track source.
 export const defaultLine = Object.freeze({width:3,opacity:.82,lineStyle:"solid",outlineWidth:0,arrows:true,endpoints:"none",endpointSize:7,endpointMinZoom:12,showEndpointText:true});
 export const defaultTrackDisplay = Object.freeze({"selectedColor":"#FD9700","selected":{"width":8,"opacity":0.9,"lineStyle":"dashdot","outlineWidth":1,"arrows":true,"endpoints":"both","endpointSize":7,"endpointMinZoom":9,"showEndpointText":true},"mainGuide":{"width":7,"opacity":1,"lineStyle":"solid","outlineWidth":0.5,"arrows":true,"endpoints":"both","endpointSize":6,"endpointMinZoom":11,"showEndpointText":true},"ordinary":{"width":5,"opacity":0.9,"lineStyle":"solid","outlineWidth":0,"arrows":true,"endpoints":"both","endpointSize":5,"endpointMinZoom":12,"showEndpointText":true}});
+const pickedTrackLayers = {
+ project: ["track-outline-selected","tracks-selected","track-direction-arrows"],
+ local: ["local-track-preview-line","local-track-preview-points"],
+ osm: ["osm-hiking-route-outline","osm-hiking-route-main","osm-hiking-route-branches"]
+};
 export const trackDash = style => ({dash:[3,2],dot:[.15,2.2],dashdot:[3,2,.15,2]})[style] || null;
 export function trackSelectedFilter(selection={}) {
  return ["any",["in",["get","trackId"],["literal",selection.trackIds||[]]],["in",["get","splitSectionId"],["literal",selection.sectionIds||[]]],["==",["get","guideSegmentId"],selection.guideSegmentId||"__none__"]];
@@ -19,7 +24,7 @@ export function endpointFilter(category,style) {
  return ["all",category,kind];
 }
 export class TrackDisplay {
- constructor(map){this.map=map;this.styles=defaultTrackDisplay;this.selection={};this.ready=false;}
+ constructor(map){this.map=map;this.styles=defaultTrackDisplay;this.selection={};this.ready=false;this.topTrackLayer="project";}
  configure(styles){this.styles={...defaultTrackDisplay,...styles};this.apply();}
  setEndpoints(data){this.ensure();this.map.getSource("trackEndpoints")?.setData(data);}
  select(selection){this.selection=selection;this.apply();}
@@ -54,7 +59,23 @@ export class TrackDisplay {
   m.setPaintProperty("track-direction-arrows","line-opacity",["case",filters.selected,s.selected.opacity,filters.mainGuide,s.mainGuide.opacity,s.ordinary.opacity]);
   this.reorder();
  }
- reorder(){if(!this.ready)return;const m=this.map;for(const id of ["track-outline-ordinary","tracks-normal","track-outline-mainGuide","tracks-active","track-outline-selected","tracks-selected","track-direction-arrows"])if(m.getLayer(id))m.moveLayer(id,"waypoints");
+ prioritize(layer){
+  if(!Object.hasOwn(pickedTrackLayers,layer)||this.topTrackLayer===layer)return;
+  this.topTrackLayer=layer;
+  this.reorder();
+ }
+ reorder(){
+  if(!this.ready)return;
+  const m=this.map;
+  const selectedLayers=Object.keys(pickedTrackLayers).filter(layer=>layer!==this.topTrackLayer);
+  selectedLayers.push(this.topTrackLayer);
+  const orderedIds=["track-outline-ordinary","tracks-normal","track-outline-mainGuide","tracks-active",
+   ...selectedLayers.flatMap(layer=>pickedTrackLayers[layer])].filter(id=>m.getLayer(id));
+  const wanted=new Set(orderedIds);
+  const order=m.getLayersOrder();
+  const current=order.slice(0,order.indexOf("waypoints")).filter(id=>wanted.has(id));
+  if(current.length!==orderedIds.length||current.some((id,index)=>id!==orderedIds[index]))
+   for(const id of orderedIds)m.moveLayer(id,"waypoints");
   // Imported start/end waypoints must not cover the letters inside the endpoint markers.
   for(const k of Object.keys(trackCategoryFilters()))for(const id of [`track-endpoints-${k}`,`track-endpoint-labels-${k}`])if(m.getLayer(id))m.moveLayer(id);
  }

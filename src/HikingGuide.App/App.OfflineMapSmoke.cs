@@ -40,7 +40,8 @@ public partial class App
             var tabs=T10ManualField<TabControl>(manager,"LibraryTabs");tabs.SelectedIndex=3;var panel=T10ManualField<OfflineMapDownloadPanel>(manager,"OfflinePanel");
             T10ManualField<ComboBox>(panel,"SourceBox").SelectedItem=((IEnumerable<MapSourceDefinition>)T10ManualField<ComboBox>(panel,"SourceBox").ItemsSource).First(s=>s.Id==source.Id);
             T10ManualField<ComboBox>(panel,"MinZoomBox").SelectedItem=13;T10ManualField<ComboBox>(panel,"MaxZoomBox").SelectedItem=16;T10ManualField<TextBox>(panel,"IntervalBox").Text="100";
-            checks["下载离线地图位于OSM路网右侧第四个标签"]=tabs.Items.Count==4&&((TabItem)tabs.SelectedItem).Header.ToString()=="下载离线地图";
+            checks["下载离线地图位于OSM路网右侧第四个标签"]=
+                ((TabItem)tabs.Items[2]).Header.ToString()=="OSM路网"&&((TabItem)tabs.SelectedItem).Header.ToString()=="下载离线地图";
             T10ManualField<Button>(panel,"SelectRegionButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Wait(async()=>!manager.IsVisible&&(await JS("window.hikingGuideOfflineTest.inspect()")).GetProperty("active").GetBoolean(),"地图选区没有启动");
             checks["选区期间隐藏模态管理窗口并允许操作主地图"]=window.IsEnabled;

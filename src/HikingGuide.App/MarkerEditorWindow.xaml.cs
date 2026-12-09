@@ -28,8 +28,8 @@ public partial class MarkerEditorWindow : Window
         if (GuideCheck.IsChecked == true) TrackCombo.SelectedValue = project.MainGuideTrackId;
         CoordinateLabel.Text = marker switch
         {
-            Waypoint waypoint => $"坐标：{waypoint.Latitude:F7}, {waypoint.Longitude:F7}；原始海拔：{waypoint.SourceElevation?.ToString("F1") ?? "—"} m",
-            GuideNode guide => $"原始坐标：{guide.OriginalCoordinate.Latitude:F7}, {guide.OriginalCoordinate.Longitude:F7}；原始海拔：{guide.SourceElevation?.ToString("F1") ?? "—"} m",
+            Waypoint waypoint => $"坐标：{CoordinateDisplay.Pair(waypoint.Latitude, waypoint.Longitude)}；原始海拔：{waypoint.SourceElevation?.ToString("F1") ?? "—"} m",
+            GuideNode guide => $"原始坐标：{CoordinateDisplay.Pair(guide.OriginalCoordinate.Latitude, guide.OriginalCoordinate.Longitude)}；原始海拔：{guide.SourceElevation?.ToString("F1") ?? "—"} m",
             _ => ""
         };
         TrackCombo.IsEnabled = GuideCheck.IsChecked != true;

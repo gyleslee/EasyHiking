@@ -21,38 +21,32 @@ public sealed class ProjectMergedExportService
 {
     private static readonly XNamespace Gpx = "http://www.topografix.com/GPX/1/1";
     private static readonly XNamespace Kml = "http://www.opengis.net/kml/2.2";
+    private static readonly XNamespace KmlGx = "http://www.google.com/kml/ext/2.2";
     private static readonly XNamespace Hg = "https://hikingguide.local/schema/1";
+    internal const string KmlPointTimesPrefix = "hg:pointTimes:";
 
     /// <summary>导出轨迹或逻辑拆分分段，以及确实属于该范围的普通标注、攻略节点和媒体。</summary>
     public async Task ExportTrackAsync(HikingProject project, Track track, SplitSection? section,
-        TrackFileFormat format, string filePath, bool overwrite, CancellationToken cancellationToken = default)
+        TrackFileFormat format, string filePath, bool overwrite, CancellationToken cancellationToken = default,
+        IReadOnlyList<Waypoint>? additionalWaypoints = null)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(track);
         if (!project.Tracks.Contains(track)) throw new TrackExportException("所选轨迹不属于当前项目。");
         var scope = await Task.Run(() => BuildTrackScope(project, track, section, cancellationToken), cancellationToken);
-        await ExportAsync(scope.Project, scope.Selection, format, filePath, overwrite, cancellationToken);
+        await ExportAsync(scope.Project, scope.Selection, format, filePath, overwrite, cancellationToken, additionalWaypoints);
     }
 
     private static (HikingProject Project, MergedExportSelection Selection) BuildTrackScope(
         HikingProject project, Track track, SplitSection? section, CancellationToken token)
     {
-        var chosen = section is null ? null : track.GetSplitSections().FirstOrDefault(item => item.Id == section.Id);
-        if (section is not null && (section.TrackId != track.Id || chosen is null))
-            throw new TrackExportException("所选拆分分段已变化，请重新选择。");
-        var includedSegmentIds = chosen?.GeometryParts.Select(item => item.Id).ToHashSet();
-        var scopedTrack = chosen is null ? track : new Track
-        {
-            Id = track.Id, Name = chosen.Name, DisplayColor = track.DisplayColor,
-            Description = chosen.GeometryParts[0].SplitSectionDescription ?? track.Description,
-            SourceFile = track.SourceFile, SourceFormat = track.SourceFormat,
-            Segments = chosen.GeometryParts.ToList()
-        };
+        var scopedTrack = TrackInScope(track, section);
+        var includedSegmentIds = section is null ? null : scopedTrack.Segments.Select(item => item.Id).ToHashSet();
         var snapshot = new HikingProject { Name = project.Name };
         snapshot.Tracks.Add(scopedTrack);
         var selection = new MergedExportSelection();
         selection.TrackIds.Add(scopedTrack.Id);
-        var snap = chosen is null ? null : new TrackSnapService();
+        var snap = section is null ? null : new TrackSnapService();
         foreach (var waypoint in project.Waypoints.Where(item => item.AssociatedTrackId == track.Id))
         {
             token.ThrowIfCancellationRequested();
@@ -81,15 +75,32 @@ public sealed class ProjectMergedExportService
         return (snapshot, selection);
     }
 
+    public static Track TrackInScope(Track track, SplitSection? section)
+    {
+        if (section is null) return track;
+        var chosen = track.GetSplitSections().FirstOrDefault(item => item.Id == section.Id);
+        if (section.TrackId != track.Id || chosen is null)
+            throw new TrackExportException("所选拆分分段已变化，请重新选择。");
+        return new Track
+        {
+            Id = track.Id, Name = chosen.Name, DisplayColor = track.DisplayColor,
+            Description = chosen.GeometryParts[0].SplitSectionDescription ?? track.Description,
+            SourceFile = track.SourceFile, SourceFormat = track.SourceFormat,
+            Segments = chosen.GeometryParts.ToList()
+        };
+    }
+
     public async Task ExportAsync(HikingProject project, MergedExportSelection selection,
-        TrackFileFormat format, string filePath, bool overwrite, CancellationToken cancellationToken = default)
+        TrackFileFormat format, string filePath, bool overwrite, CancellationToken cancellationToken = default,
+        IReadOnlyList<Waypoint>? additionalWaypoints = null, bool preserveTrackTimestamps = false)
     {
         ArgumentNullException.ThrowIfNull(project);
         ArgumentNullException.ThrowIfNull(selection);
         if (format is not (TrackFileFormat.Gpx or TrackFileFormat.Kml or TrackFileFormat.Kmz))
             throw new TrackExportException("不支持的合并导出格式。");
         var tracks = project.Tracks.Where(item => selection.TrackIds.Contains(item.Id)).ToArray();
-        var waypoints = project.Waypoints.Where(item => selection.MarkerIds.Contains(item.Id)).ToArray();
+        var waypoints = project.Waypoints.Where(item => selection.MarkerIds.Contains(item.Id))
+            .Concat(additionalWaypoints ?? []).ToArray();
         var guides = project.GuideNodes.Where(item => selection.MarkerIds.Contains(item.Id)).ToArray();
         if (tracks.Length + waypoints.Length + guides.Length == 0)
             throw new TrackExportException("请至少选择一条轨迹或一个标注。");
@@ -107,7 +118,8 @@ public sealed class ProjectMergedExportService
             {
                 var document = format == TrackFileFormat.Gpx
                     ? BuildGpx(project, tracks, waypoints, guides, keys, cancellationToken)
-                    : BuildKml(project, tracks, waypoints, guides, keys, format == TrackFileFormat.Kmz, cancellationToken);
+                    : BuildKml(project, tracks, waypoints, guides, keys, format == TrackFileFormat.Kmz,
+                        preserveTrackTimestamps, cancellationToken);
                 if (format == TrackFileFormat.Kmz)
                     await WriteKmzAsync(document, project, waypoints, guides, temp, cancellationToken);
                 else await SaveXmlAsync(document, temp, cancellationToken);
@@ -174,10 +186,15 @@ public sealed class ProjectMergedExportService
     private static XElement GpxMarker(HikingProject project, Waypoint waypoint, bool isGuide, string? trackKey)
     {
         var element = new XElement(Gpx + "wpt", new XAttribute("lat", Number(waypoint.Latitude)),
-            new XAttribute("lon", Number(waypoint.Longitude)), new XElement(Gpx + "name", waypoint.Name));
-        if (waypoint.Description is not null) element.Add(new XElement(Gpx + "desc", waypoint.Description));
+            new XAttribute("lon", Number(waypoint.Longitude)));
         if (waypoint.SourceElevation is double elevation) element.Add(new XElement(Gpx + "ele", Number(elevation)));
-        element.Add(new XElement(Gpx + "type", waypoint.Type.ToString()));
+        element.Add(new XElement(Gpx + "name", waypoint.Name));
+        if (waypoint.Description is not null) element.Add(new XElement(Gpx + "desc", waypoint.Description));
+        if (waypoint.OriginalAttributes.GetValueOrDefault("gpx:src") is { } source)
+            element.Add(new XElement(Gpx + "src", source));
+        if (waypoint.OriginalAttributes.GetValueOrDefault("gpx:sym") is { } symbol)
+            element.Add(new XElement(Gpx + "sym", symbol));
+        element.Add(new XElement(Gpx + "type", waypoint.OriginalAttributes.GetValueOrDefault("gpx:type") ?? waypoint.Type.ToString()));
         var extension = new XElement(Gpx + "extensions", new XElement(Hg + "isGuideNode", isGuide),
             new XElement(Hg + "markerType", waypoint.Type.ToString()));
         if (waypoint.CustomTypeName is not null) extension.Add(new XElement(Hg + "customTypeName", waypoint.CustomTypeName));
@@ -191,7 +208,8 @@ public sealed class ProjectMergedExportService
     }
 
     private static XDocument BuildKml(HikingProject project, Track[] tracks, Waypoint[] waypoints,
-        GuideNode[] guides, Dictionary<Guid, string> keys, bool includeImages, CancellationToken token)
+        GuideNode[] guides, Dictionary<Guid, string> keys, bool includeImages, bool preserveTrackTimestamps,
+        CancellationToken token)
     {
         var document = new XElement(Kml + "Document", new XElement(Kml + "name", TrackExportNames.DocumentName(tracks, project.Name)));
         var trackFolder = new XElement(Kml + "Folder", new XElement(Kml + "name", tracks.Length == 1 ? TrackExportNames.DocumentName(tracks, project.Name) : "轨迹"));
@@ -202,8 +220,24 @@ public sealed class ProjectMergedExportService
                 KmlData("hg:trackKey", keys[track.Id]));
             if (track.Description is not null)
                 placemark.Add(new XElement(Kml + "description", KmlDescriptionSanitizer.Clean(track.Description)));
-            var geometries = ConnectedTrackExportGeometry.Segments(track).Select(segment =>
+            var geometries = ConnectedTrackExportGeometry.Segments(track).Select((segment, index) =>
             {
+                token.ThrowIfCancellationRequested();
+                if (preserveTrackTimestamps && segment.Points.Count > 0 &&
+                    segment.Points.All(point => point.Timestamp.HasValue && point.SourceElevation.HasValue &&
+                                                !point.IsCoordinateEdited))
+                    return BuildTimedKmlTrack(segment, token);
+
+                if (preserveTrackTimestamps && segment.Points.Any(point => point.Timestamp.HasValue))
+                {
+                    // KML requires a time and three coordinate components at each gx:Track position.
+                    // A LineString keeps the geometry intact when either value is missing.
+                    string times = string.Join('|', segment.Points.Select(point =>
+                        point.Timestamp?.ToString("o", CultureInfo.InvariantCulture)));
+                    placemark.Element(Kml + "ExtendedData")!.Add(new XElement(Kml + "Data",
+                        new XAttribute("name", KmlPointTimesPrefix + index.ToString(CultureInfo.InvariantCulture)),
+                        new XElement(Kml + "value", times)));
+                }
                 var coordinates = string.Join(' ', segment.Points.Select(point =>
                     Number(point.Longitude) + "," + Number(point.Latitude) +
                     (!point.IsCoordinateEdited && point.SourceElevation is double elevation ? "," + Number(elevation) : "")));
@@ -225,7 +259,27 @@ public sealed class ProjectMergedExportService
                 waypoint.AssociatedTrackId is Guid id && keys.TryGetValue(id, out var key) ? key : null,
                 includeImages));
         document.Add(waypointFolder);
-        return new XDocument(new XDeclaration("1.0", "utf-8", null), new XElement(Kml + "kml", document));
+        var root = new XElement(Kml + "kml", document);
+        if (preserveTrackTimestamps) root.Add(new XAttribute(XNamespace.Xmlns + "gx", KmlGx.NamespaceName));
+        return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
+    }
+
+    private static XElement BuildTimedKmlTrack(TrackSegment segment, CancellationToken token)
+    {
+        var track = new XElement(KmlGx + "Track");
+        foreach (var point in segment.Points)
+        {
+            token.ThrowIfCancellationRequested();
+            track.Add(new XElement(Kml + "when",
+                point.Timestamp!.Value.ToString("o", CultureInfo.InvariantCulture)));
+        }
+        foreach (var point in segment.Points)
+        {
+            token.ThrowIfCancellationRequested();
+            track.Add(new XElement(KmlGx + "coord",
+                Number(point.Longitude) + " " + Number(point.Latitude) + " " + Number(point.SourceElevation!.Value)));
+        }
+        return track;
     }
 
     private static XElement KmlMarker(HikingProject project, Waypoint waypoint, bool isGuide,

@@ -87,12 +87,14 @@ public partial class MainWindow
         UpperBottomSplitterRow.Height=new GridLength(v.AnyUpper&&v.AnyBottom?6:0);
         UpperBottomSplitter.Visibility=Shown(v.AnyUpper&&v.AnyBottom);
         GuideTab.Visibility=Shown(v.Guide);PlanningTab.Visibility=Shown(v.Planning);AnalysisTab.Visibility=Shown(v.Analysis);FavoritesTab.Visibility=Shown(v.Favorites);
+        _localTracksTab.Visibility=Shown(v.LocalTracks);
         BottomTabs.Visibility=Shown(v.AnyBottom);MainStatusBar.Visibility=Shown(v.Status);
         if(BottomTabs.SelectedItem is not TabItem {Visibility:Visibility.Visible})
             BottomTabs.SelectedItem=BottomTabs.Items.OfType<TabItem>().FirstOrDefault(t=>t.Visibility==Visibility.Visible&&t.IsEnabled);
         ProjectPanelMenu.IsChecked=v.Project;MapPanelMenu.IsChecked=v.Map;PropertiesPanelMenu.IsChecked=v.Properties;
         GuidePanelMenu.IsChecked=v.Guide;PlanningPanelMenu.IsChecked=v.Planning;AnalysisPanelMenu.IsChecked=v.Analysis;
         FavoritesPanelMenu.IsChecked=v.Favorites;StatusPanelMenu.IsChecked=v.Status;
+        LocalTracksPanelMenu.IsChecked=v.LocalTracks;
         ElevationAnalysis.SetAnalysisActive(IsAnalysisTabActive);
     }
 
@@ -110,7 +112,7 @@ public partial class MainWindow
         service.Current.PanelVisibility=panel switch{
             "Project"=>v with{Project=shown},"Map"=>v with{Map=shown},"Properties"=>v with{Properties=shown},
             "Guide"=>v with{Guide=shown},"Planning"=>v with{Planning=shown},"Analysis"=>v with{Analysis=shown},
-            "Favorites"=>v with{Favorites=shown},"Status"=>v with{Status=shown},_=>throw new ArgumentException("未知面板。",nameof(panel))};
+            "Favorites"=>v with{Favorites=shown},"LocalTracks"=>v with{LocalTracks=shown},"Status"=>v with{Status=shown},_=>throw new ArgumentException("未知面板。",nameof(panel))};
         ApplyPanelVisibility();UpdateLayout();
         PanelLayoutSaveTask=SavePanelLayoutSafelyAsync();await PanelLayoutSaveTask;
     }

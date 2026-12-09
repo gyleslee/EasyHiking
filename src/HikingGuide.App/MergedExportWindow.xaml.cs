@@ -13,6 +13,8 @@ public partial class MergedExportWindow : Window
     private readonly List<TrackRow> _tracks;
     private readonly List<MarkerRow> _markers;
     public MergedExportSelection Selection { get; } = new();
+    private readonly TrackPoiExportPanel? _poiPanel;
+    internal TrackPoiExportOptions? PoiOptions { get; private set; }
     public TrackFileFormat Format => FormatBox.SelectedIndex switch
     {
         0 => TrackFileFormat.Gpx,
@@ -20,7 +22,7 @@ public partial class MergedExportWindow : Window
         _ => TrackFileFormat.Kmz
     };
 
-    public MergedExportWindow(HikingProject project)
+    public MergedExportWindow(HikingProject project, bool canExportPoi = false)
     {
         InitializeComponent();
         _project = project;
@@ -29,6 +31,11 @@ public partial class MergedExportWindow : Window
             .Concat(project.GuideNodes.Select(item => new MarkerRow(project, item, true))).ToList();
         TrackGrid.ItemsSource = _tracks;
         MarkerGrid.ItemsSource = _markers;
+        if (canExportPoi)
+        {
+            TrackPoiOptionsHost.Content = _poiPanel = new TrackPoiExportPanel();
+            TrackPoiOptionsHost.Visibility = Visibility.Visible;
+        }
     }
 
     private void SelectAllTracks(object sender, RoutedEventArgs e) { foreach (var row in _tracks) row.Selected = true; }
@@ -39,8 +46,16 @@ public partial class MergedExportWindow : Window
     private void ConfirmClicked(object sender, RoutedEventArgs e)
     {
         TrackGrid.CommitEdit(); MarkerGrid.CommitEdit();
+        Selection.TrackIds.Clear();
+        Selection.MarkerIds.Clear();
         foreach (var row in _tracks.Where(item => item.Selected)) Selection.TrackIds.Add(row.Id);
         foreach (var row in _markers.Where(item => item.Selected)) Selection.MarkerIds.Add(row.Id);
+        if (_poiPanel is not null)
+        {
+            if (!_poiPanel.TryRead(_project.Tracks.Any(track => Selection.TrackIds.Contains(track.Id) &&
+                track.Segments.Any(segment => segment.Points.Count >= 2)), out var options)) return;
+            PoiOptions = options;
+        }
         if (Selection.TrackIds.Count + Selection.MarkerIds.Count == 0)
         {
             MessageBox.Show(this, "请至少选择一条轨迹或一个标注。", "无法导出", MessageBoxButton.OK, MessageBoxImage.Warning);

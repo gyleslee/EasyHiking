@@ -29,6 +29,7 @@
             <TextBlock Text="标注（普通标注与攻略节点）" FontWeight="Bold" Margin="0,0,0,4" />
         </StackPanel>
         <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+            <ContentControl x:Name="TrackPoiOptionsHost" Margin="0,0,0,6" Visibility="Collapsed" />
             <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                 <Button Content="全选标注" Click="SelectAllMarkers" Padding="8,3" Margin="0,0,8,0" />
                 <Button Content="反选标注" Click="InvertMarkers" Padding="8,3" />

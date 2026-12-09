@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 
 namespace HikingGuide.Infrastructure.TrackFiles;
 
-internal static class ProjectImageInspector
+public static class ProjectImageInspector
 {
     public static bool TryInspect(byte[] bytes, out string mime, out string extension, out int width, out int height)
     {

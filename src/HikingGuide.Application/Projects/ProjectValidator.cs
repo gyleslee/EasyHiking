@@ -96,8 +96,13 @@ public sealed class ProjectValidator
 
         var trackIds = project.Tracks.Select(track => track.Id).ToHashSet();
         var fingerprints = new TrackSnapService();
-        var trackFingerprints = project.Tracks.ToDictionary(track => track.Id,
-            track => fingerprints.GetGeometryFingerprint(track));
+        var trackFingerprints = new Dictionary<Guid, string>();
+        string Fingerprint(Track track)
+        {
+            if (!trackFingerprints.TryGetValue(track.Id, out var value))
+                trackFingerprints.Add(track.Id, value = fingerprints.GetGeometryFingerprint(track));
+            return value;
+        }
         if (project.MainGuideTrackId is Guid mainId && !trackIds.Contains(mainId))
             result.Errors.Add("主攻略轨迹引用了项目中不存在的轨迹。");
         foreach (var node in project.GuideNodes)
@@ -127,7 +132,7 @@ public sealed class ProjectValidator
                     owner.Segments[exact.SegmentIndex].Id != exact.TrackSegmentId ||
                     exact.EndPointIndex >= owner.Segments[exact.SegmentIndex].Points.Count)
                     result.Errors.Add($"攻略节点“{node.Name ?? node.Id.ToString()}”的轨迹线段引用无效。");
-                else if (exact.TrackGeometryFingerprint != trackFingerprints[owner.Id] ||
+                else if (exact.TrackGeometryFingerprint != Fingerprint(owner) ||
                     node.TrackGeometryFingerprint != exact.TrackGeometryFingerprint)
                     result.Errors.Add($"攻略节点“{node.Name ?? node.Id.ToString()}”的轨迹几何指纹已失效。");
             }
@@ -202,9 +207,15 @@ public sealed class ProjectValidator
                 foreach (var point in segment.Points)
                 {
                     CheckCoordinate(point.Latitude, point.Longitude, "轨迹点", result);
-                    if (point.IsInsertedByEditor &&
-                        (point.SourceElevation.HasValue || point.Timestamp.HasValue))
-                        result.Errors.Add("编辑器新增的轨迹点不得伪造来源海拔或时间。");
+                    if (point.IsInsertedByEditor && point.Timestamp.HasValue)
+                        result.Errors.Add("编辑器新增的轨迹点包含未经记录的时间。");
+                    if (point.SourceElevationFromDem)
+                    {
+                        if (point.SourceElevation is not double elevation || !double.IsFinite(elevation))
+                            result.Errors.Add("标记为来自 DEM 的轨迹点缺少有效高程。");
+                    }
+                    else if (point.IsInsertedByEditor && point.SourceElevation.HasValue)
+                        result.Errors.Add("编辑器新增的轨迹点包含来源不明的高程。");
                     if (previousTimestamp.HasValue && point.Timestamp.HasValue &&
                         point.Timestamp.Value < previousTimestamp.Value) reverseTimeDetected = true;
                     if (point.Timestamp.HasValue) previousTimestamp = point.Timestamp;
@@ -244,9 +255,16 @@ public sealed class ProjectValidator
 
     private static void CheckUnique(IEnumerable<Guid> ids, string label, ProjectValidationResult result)
     {
-        var list = ids.ToList();
-        if (list.Any(id => id == Guid.Empty)) result.Errors.Add($"{label} ID 不能为空。");
-        if (list.Count != list.Distinct().Count()) result.Errors.Add($"{label} ID 必须唯一。");
+        var seen = new HashSet<Guid>();
+        var hasEmpty = false;
+        var hasDuplicate = false;
+        foreach (var id in ids)
+        {
+            hasEmpty |= id == Guid.Empty;
+            hasDuplicate |= !seen.Add(id);
+        }
+        if (hasEmpty) result.Errors.Add($"{label} ID 不能为空。");
+        if (hasDuplicate) result.Errors.Add($"{label} ID 必须唯一。");
     }
 
     private static void CheckCoordinate(double latitude, double longitude, string label, ProjectValidationResult result)

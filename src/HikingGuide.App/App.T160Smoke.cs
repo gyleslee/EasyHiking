@@ -19,7 +19,7 @@ public partial class App
         async Task<JsonElement> JS(string code)=>JsonSerializer.Deserialize<JsonElement>(await web.CoreWebView2!.ExecuteScriptAsync(code));
         var originalWidths=JsonSerializer.Serialize(GlobalSettingsService.Current.GuideTableColumnWidths);
         var originalLayout=window.CapturePanelLayout()!;
-        var elements=new[]{("Project","ProjectPanel"),("Map","MapPanel"),("Properties","PropertiesPanel"),("Guide","GuideTab"),("Planning","PlanningTab"),("Analysis","AnalysisTab"),("Favorites","FavoritesTab"),("Status","MainStatusBar")};
+        var elements=new[]{("Project","ProjectPanel"),("Map","MapPanel"),("Properties","PropertiesPanel"),("Guide","GuideTab"),("Planning","PlanningTab"),("Analysis","AnalysisTab"),("Favorites","FavoritesTab"),("LocalTracks","LocalTracksTab"),("Status","MainStatusBar")};
         foreach(var (name,element) in elements)
         {
             await window.SetPanelVisibilityAsync(name,false);
@@ -38,7 +38,7 @@ public partial class App
         foreach(var (name,_) in elements)await window.SetPanelVisibilityAsync(name,false);
         checks["T160可隐藏全部面板且无残留分隔区域"]=upper.ActualHeight<1&&((TabControl)window.FindName("BottomTabs")).ActualHeight<1&&((UIElement)window.FindName("UpperBottomSplitter")).Visibility==Visibility.Collapsed;
         await GlobalSettingsService.LoadAsync();
-        checks["T160面板显隐保存后重新读取保持"]=GlobalSettingsService.Current.PanelVisibility==new PanelVisibilitySettings{Project=false,Map=false,Properties=false,Guide=false,Planning=false,Analysis=false,Favorites=false,Status=false};
+        checks["T160面板显隐保存后重新读取保持"]=GlobalSettingsService.Current.PanelVisibility==new PanelVisibilitySettings{Project=false,Map=false,Properties=false,Guide=false,Planning=false,Analysis=false,Favorites=false,LocalTracks=false,Status=false};
         await window.SetPanelVisibilityAsync("Analysis",true);
         checks["T160单独显示数据分析可占用主区域"]=window.IsAnalysisTabActive&&((TabControl)window.FindName("BottomTabs")).ActualHeight>400;
         await window.ResetPanelLayoutAsync();

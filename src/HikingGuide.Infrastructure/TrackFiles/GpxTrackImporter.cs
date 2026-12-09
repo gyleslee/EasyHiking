@@ -33,7 +33,7 @@ public sealed class GpxTrackImporter : ITrackImporter
         PreserveFileMetadata(root, result.Metadata);
 
         var trackIndex = 0;
-        foreach (var trackElement in XmlSupport.Children(root, "trk"))
+        foreach (var trackElement in root.Elements().Where(element => element.Name.LocalName is "trk" or "rte"))
         {
             cancellationToken.ThrowIfCancellationRequested();
             trackIndex++;
@@ -69,6 +69,28 @@ public sealed class GpxTrackImporter : ITrackImporter
                     { OwnerId = waypoint.Id, Url = url, SourceKind = "GpxDescription",
                         SourceField = "desc", DisplayOrder = order++ });
                 }
+                var localSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var links = XmlSupport.Children(waypointElement, "link")
+                    .Select(link => (Value: link.Attribute("href")?.Value ?? "", Kind: XmlSupport.ChildValue(link, "type") ?? ""))
+                    .Concat(waypointElement.Descendants().Where(item =>
+                        item.Name.LocalName is "image" or "photo" or "picture" or "imageUrl" or "photoUrl")
+                        .Select(item => (Value: item.Attribute("href")?.Value ?? item.Value, Kind: "image/")));
+                foreach (var (raw, kind) in links)
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    var value = raw.Trim();
+                    var image = kind.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
+                        Path.GetExtension(value.Split('?', '#')[0]).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp";
+                    if (!image) continue;
+                    if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
+                    {
+                        if (uri.Scheme is ("http" or "https") && seen.Add(value))
+                            result.ExternalMediaReferences.Add(new ExternalMediaReference
+                            { OwnerId = waypoint.Id, Url = value, SourceKind = "GpxLink", SourceField = "link", DisplayOrder = order++ });
+                    }
+                    else if (localSeen.Add(value))
+                        result.LocalImageReferences.Add((waypoint.Id, value));
+                }
             }
         }
 
@@ -94,20 +116,25 @@ public sealed class GpxTrackImporter : ITrackImporter
         if (element.Descendants().FirstOrDefault(item => item.Name.LocalName == "trackKey") is { } trackKey)
             track.Metadata["hg:trackKey"] = trackKey.Value;
 
+        var isRoute = element.Name.LocalName == "rte";
         var segmentIndex = 0;
-        foreach (var segmentElement in XmlSupport.Children(element, "trkseg"))
+        var segments = isRoute ? [element] : XmlSupport.Children(element, "trkseg");
+        foreach (var segmentElement in segments)
         {
             cancellationToken.ThrowIfCancellationRequested();
             segmentIndex++;
             var segment = new TrackSegment();
-            XmlSupport.PreserveAttributes(segmentElement, segment.OriginalAttributes, "gpx:attribute:");
-            PreserveExtension(segmentElement, segment.OriginalAttributes, result);
-            PreserveUnknownChildren(
-                segmentElement,
-                segment.OriginalAttributes,
-                new HashSet<string>(StringComparer.Ordinal) { "trkpt", "extensions" });
+            if (!isRoute)
+            {
+                XmlSupport.PreserveAttributes(segmentElement, segment.OriginalAttributes, "gpx:attribute:");
+                PreserveExtension(segmentElement, segment.OriginalAttributes, result);
+                PreserveUnknownChildren(
+                    segmentElement,
+                    segment.OriginalAttributes,
+                    new HashSet<string>(StringComparer.Ordinal) { "trkpt", "extensions" });
+            }
             var pointIndex = 0;
-            foreach (var pointElement in XmlSupport.Children(segmentElement, "trkpt"))
+            foreach (var pointElement in XmlSupport.Children(segmentElement, isRoute ? "rtept" : "trkpt"))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 pointIndex++;

@@ -138,7 +138,6 @@ public sealed class FavoriteEditorWindow : Window
     internal TextBox ElevationForAutomation=>_elevation;
     internal Task DemTaskForAutomation=>_demTask;
     internal void DoubleClickImageForAutomation(){var item=_images.ItemContainerGenerator.ContainerFromIndex(_images.SelectedIndex) as ListBoxItem??throw new InvalidOperationException("图片列表尚未显示");_images.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice,0,System.Windows.Input.MouseButton.Left){RoutedEvent=Control.MouseDoubleClickEvent,Source=item});}
-    private static void CheckUrl(string value) { if (!Uri.TryCreate(value, UriKind.Absolute, out var url) || url.Scheme is not ("http" or "https")) throw new ArgumentException("图片链接必须是有效的HTTP/HTTPS地址。"); }
 }
 
 internal static class FavoritesDialogs

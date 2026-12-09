@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text.Json;
 using System.Windows.Input;
@@ -67,6 +67,20 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         ? _bridge.SendAsync(MapProtocol.SerializeCommand("FlyToFavorite", new { favoriteId = point.Id,
             latitude = point.Latitude, longitude = point.Longitude,
             minimumZoom = new HikingGuide.Core.Favorites.FavoriteMapStyleProfile().MinimumLocateZoom }, revision: _favoritesRevision)) : Task.CompletedTask;
+    public async Task<bool> LocatePlaceAsync(GeoCoordinate coordinate, int zoom, string name)
+    {
+        if (_bridge?.IsReady != true) return false;
+        coordinate.Validate();
+        await _bridge.SendAsync(MapProtocol.SerializeCommand("SetView", new
+        {
+            latitude = coordinate.Latitude, longitude = coordinate.Longitude, zoom,
+            terrainUserIntent = true, suppressPersistence = true, placeName = name
+        }, _project?.Id, _revision));
+        return true;
+    }
+    public Task ClearPlaceSearchHighlightAsync() => _bridge?.IsReady == true
+        ? _bridge.SendAsync(MapProtocol.SerializeCommand("ClearPlaceSearchHighlight", projectId: _project?.Id, revision: _revision))
+        : Task.CompletedTask;
     public Task RunFavoritesSmokeAsync() => _bridge?.IsReady == true ?
         _bridge.SendAsync(MapProtocol.SerializeCommand("RunFavoritesSmoke", revision: _favoritesRevision)) : Task.CompletedTask;
     private HikingProject? _project;
@@ -91,9 +105,12 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
     private long _focusRequestVersion;
     private int _lastZoomBucket = -1;
     private MapDisplayData? _lastDisplayData;
+    private MapDisplayData? _publishedTrackData;
     private MapSourceDefinition? _selectedMapSource;
     private long _mapSettingsRevision;
     private string? _mapStackSignature;
+    private string? _mapThemeSignature;
+    private IReadOnlyList<RasterLayerSlot>? _lastRegisteredMapSlots;
     private MapEventMessage? _lastView;
     private EventHandler? _onMapSettingsChanged;
     private MapSelection _selection = MapSelection.None;
@@ -146,6 +163,56 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
     public event EventHandler<string>? InteractionSmokeCompleted;
 
     public ObservableCollection<MapSourceDefinition> MapSources { get; } = [];
+    private readonly MapSourceDefinition _blankOverlay = new() { Id = Guid.Empty, Name = "" };
+    private IReadOnlyList<MapSourceDefinition> _toolbarOverlaySources = [];
+    private int _toolbarMapLayerIndex;
+    private bool _refreshingToolbarMapSources;
+
+    public int ToolbarMapLayerIndex
+    {
+        get => _toolbarMapLayerIndex;
+        set
+        {
+            if (value is < 0 or > 2 || _toolbarMapLayerIndex == value) return;
+            _toolbarMapLayerIndex = value;
+            OnPropertyChanged();
+            NotifyToolbarMapSources();
+        }
+    }
+
+    public IEnumerable<MapSourceDefinition> ToolbarMapSources => ToolbarMapLayerIndex == 0 ? MapSources : _toolbarOverlaySources;
+
+    public Guid? ToolbarMapSourceId
+    {
+        get
+        {
+            var stack = _settings.Current.MapLayerStack ?? new();
+            return ToolbarMapLayerIndex switch
+            {
+                0 => SelectedMapSourceId,
+                1 when stack.Overlay1Visible => stack.Overlay1SourceId ?? Guid.Empty,
+                2 when stack.Overlay2Visible => stack.Overlay2SourceId ?? Guid.Empty,
+                _ => Guid.Empty
+            };
+        }
+        set
+        {
+            if (!_refreshingToolbarMapSources && value is Guid id && id != ToolbarMapSourceId &&
+                ToolbarMapSources.FirstOrDefault(source => source.Id == id) is { } source)
+                _ = SelectToolbarMapSourceAsync(ToolbarMapLayerIndex, source);
+        }
+    }
+
+    private void NotifyToolbarMapSources()
+    {
+        _refreshingToolbarMapSources = true;
+        try
+        {
+            OnPropertyChanged(nameof(ToolbarMapSources));
+            OnPropertyChanged(nameof(ToolbarMapSourceId));
+        }
+        finally { _refreshingToolbarMapSources = false; }
+    }
     public MapSourceDefinition? SelectedMapSource
     {
         get => _selectedMapSource;
@@ -218,6 +285,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         ResetTrackEditContext();
         if (switched)
         {
+            _publishedTrackData = null;
             _arrowCache.Clear();
             _selectedSplitSectionIds = [];
             _selectedTrackIds = [];
@@ -365,12 +433,13 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
             ? _bridge.SendAsync(MapProtocol.SerializeCommand("EndRoutePlanning", null,
                 _project.Id, _revision)) : Task.CompletedTask;
 
-    public Task SetRoutePreviewAsync(RoutePlan? plan)
+    public Task SetRoutePreviewAsync(RoutePlan? plan, string? trackColor = null)
     {
         if (_bridge?.IsReady != true || _project is null) return Task.CompletedTask;
+        var color = TrackDisplayColor.IsValid(trackColor) ? trackColor : "#2877C7";
         var legs = new { type = "FeatureCollection", features = (plan?.Legs ?? []).Select(leg => new
         {
-            type = "Feature", properties = new { mode = leg.Mode.ToString() },
+            type = "Feature", properties = new { mode = leg.Mode.ToString(), color },
             geometry = new { type = "LineString",
                 coordinates = HikingGuide.Application.Routing.RoutePlanService.GetPlannedGeometry(leg).Select(point => new[] { point.Longitude, point.Latitude }).ToArray() }
         }).ToArray() };
@@ -475,7 +544,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
     {
         var stack = MapLayerStackService.Normalize(_settings.Current.MapLayerStack,_settings.Current.MapSources);
         _settings.Current.MapLayerStack = stack;
-        var available=_settings.Current.MapSources.Where(source=>MapLayerStackService.IsAvailable(source,MapSourceUsage.Base)).ToArray();
+        var available=_settings.Current.MapSources.Where(source=>MapLayerStackService.ShowInSelector(source,MapSourceUsage.Base,stack.BaseSourceId)).ToArray();
         // 不清空绑定集合；清空会让选择框先失去选择，随后WPF可能把迟到的空值写回界面。
         for(var i=0;i<available.Length;i++)
         {
@@ -486,6 +555,11 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         while(MapSources.Count>available.Length)MapSources.RemoveAt(MapSources.Count-1);
         var selected = MapSources.FirstOrDefault(source => source.Id == stack.BaseSourceId);
         SelectSourceWithoutCallback(selected);
+        var overlays = _settings.Current.MapSources.Where(source => MapLayerStackService.ShowInSelector(source, MapSourceUsage.Overlay,
+            stack.Overlay1SourceId,stack.Overlay2SourceId)).Prepend(_blankOverlay).ToArray();
+        if (!_toolbarOverlaySources.SequenceEqual(overlays, ReferenceEqualityComparer.Instance))
+            _toolbarOverlaySources = overlays;
+        NotifyToolbarMapSources();
     }
 
     public async Task NotifyProjectDataChangedAsync() => await SetProjectAsync(_project);
@@ -663,14 +737,34 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         {
             var data = await Task.Run(() => _displayData.Create(project, zoom, expectedRevision, token,
                 _temporaryVisibleTrackId), token);
-            var payload = await Task.Run(() => _geoJson.Build(data, project), token);
-            var kilometerMarks=await Task.Run(()=>_kilometerGeoJson.Build(project,token),token);
+            var published = _publishedTrackData;
+            var payload = await Task.Run(() =>
+            {
+                var canAppend = published?.ProjectId == data.ProjectId && project.GuideSegments.Count == 0 &&
+                    published.Tracks.Count <= data.Tracks.Count &&
+                    published.Tracks.SequenceEqual(data.Tracks.Take(published.Tracks.Count));
+                var changes = canAppend ? data with { Tracks = data.Tracks.Skip(published!.Tracks.Count).ToArray() } : data;
+                return (
+                    Tracks: canAppend && changes.Tracks.Count == 0 ? null :
+                        MapProtocol.SerializeCommand(canAppend ? "AppendTracks" : "SetTracks",
+                            new { geoJson = ParseJson(_geoJson.BuildTracks(changes, project)) }, project.Id, expectedRevision),
+                    Waypoints: MapProtocol.SerializeCommand("SetWaypoints",
+                        new { geoJson = ParseJson(_geoJson.BuildWaypoints(data, project)) }, project.Id, expectedRevision),
+                    Endpoints: MapProtocol.SerializeCommand("SetTrackEndpoints",
+                        new { geoJson = TrackEndpointGeoJsonBuilder.Build(project, data.Tracks.Select(track => track.TrackId).ToHashSet()) },
+                        project.Id, expectedRevision),
+                    Kilometers: _kilometerGeoJson.Build(project, token));
+            }, token);
             if (token.IsCancellationRequested || project != _project || !_revisionGate.IsCurrent(project.Id, expectedRevision)) return;
             _lastDisplayData = data;
             _lastZoomBucket = _profile.GetCacheZoomBucket(zoom);
-            await bridge.SendAsync(MapProtocol.SerializeCommand("SetTracks", new { geoJson = ParseJson(payload.TracksGeoJson) }, project.Id, expectedRevision), token);
-            await bridge.SendAsync(MapProtocol.SerializeCommand("SetTrackEndpoints",new {geoJson=TrackEndpointGeoJsonBuilder.Build(project,data.Tracks.Select(t=>t.TrackId).ToHashSet())},project.Id,expectedRevision),token);
-            await bridge.SendAsync(MapProtocol.SerializeCommand("SetKilometerMarks", new { geoJson=kilometerMarks }, project.Id, expectedRevision), token);
+            if (payload.Tracks is { } tracksCommand)
+            {
+                await bridge.SendAsync(tracksCommand, token);
+                _publishedTrackData = data;
+            }
+            await bridge.SendAsync(payload.Endpoints, token);
+            await bridge.SendAsync(MapProtocol.SerializeCommand("SetKilometerMarks", new { geoJson=payload.Kilometers }, project.Id, expectedRevision), token);
             var overlays = await Task.Run(() => (
                 Sections: "{\"type\":\"FeatureCollection\",\"features\":[]}",
                 Arrows: "{\"type\":\"FeatureCollection\",\"features\":[]}"), token);
@@ -680,7 +774,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
             await bridge.SendAsync(MapProtocol.SerializeCommand("SetTrackDirectionArrows",
                 new { geoJson = ParseJson(overlays.Arrows) }, project.Id, expectedRevision), token);
             await SetSplitSectionSelectionAsync(_selectedSplitSectionIds);
-            await bridge.SendAsync(MapProtocol.SerializeCommand("SetWaypoints", new { geoJson = ParseJson(payload.WaypointsGeoJson) }, project.Id, expectedRevision), token);
+            await bridge.SendAsync(payload.Waypoints, token);
             var guides = await Task.Run(() => new GuideMapGeoJsonBuilder().Build(project,includeGeometry:false), token);
             if (token.IsCancellationRequested || project != _project || !_revisionGate.IsCurrent(project.Id, expectedRevision)) return;
             await bridge.SendAsync(MapProtocol.SerializeCommand("SetGuideNodes", new { geoJson = guides.Nodes }, project.Id, expectedRevision), token);
@@ -710,16 +804,40 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         };
     }
 
-    private async Task ApplySelectedSourceAsync(MapSourceDefinition source, bool saveProjectSelection)
-    {
-        await SelectMapSourceAsync(source);
-    }
-
     public async Task SelectMapSourceAsync(MapSourceDefinition source)
     {
-        var s=_settings.Current.MapLayerStack ?? new(); var next=s with {BaseSourceId=source.Id};
-        if(MapLayerStackService.Validate(next,_settings.Current.MapSources) is {} error) { UserMessage?.Invoke(this,error); SelectSourceWithoutCallback(MapSources.FirstOrDefault(v=>v.Id==s.BaseSourceId)); return; }
-        _settings.Current.MapLayerStack=next; SelectSourceWithoutCallback(source);
+        await SelectToolbarMapSourceAsync(0, source);
+    }
+
+    private async Task SelectToolbarMapSourceAsync(int layer, MapSourceDefinition source)
+    {
+        var stack = _settings.Current.MapLayerStack ?? new();
+        Guid? overlayId = source.Id == Guid.Empty ? null : source.Id;
+        var next = layer switch
+        {
+            1 => stack with { Overlay1SourceId = overlayId, Overlay1Visible = overlayId.HasValue },
+            2 => stack with { Overlay2SourceId = overlayId, Overlay2Visible = overlayId.HasValue },
+            _ => stack with { BaseSourceId = source.Id }
+        };
+        if (MapLayerStackService.RepeatedMapsforgeSource(next, _settings.Current.MapSources) is Guid repeated &&
+            repeated != next.ConfirmedRepeatedMapsforgeSourceId)
+        {
+            if (System.Windows.MessageBox.Show("这个 MAP 组合已在另一个槽位使用。确认重复显示？", "重复显示 MAP 组合",
+                System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question) != System.Windows.MessageBoxResult.Yes)
+            {
+                NotifyToolbarMapSources();
+                return;
+            }
+            next = next with { ConfirmedRepeatedMapsforgeSourceId = repeated };
+        }
+        if (MapLayerStackService.Validate(next, _settings.Current.MapSources) is { } error)
+        {
+            UserMessage?.Invoke(this, error);
+            NotifyToolbarMapSources();
+            return;
+        }
+        _settings.Current.MapLayerStack = next;
+        _settings.NotifyMapSettingsChanged();
         await ApplyGlobalMapLayersAsync();
         try { await _settings.SaveAsync(); } catch(Exception saveError) { _log.Error(saveError,"保存全局地图设置失败"); UserMessage?.Invoke(this,"保存地图设置失败，请检查文件权限或磁盘空间。"); }
     }
@@ -744,12 +862,79 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         await ApplyTrackDisplayAsync(force);
         var s=MapLayerStackService.Normalize(_settings.Current.MapLayerStack,_settings.Current.MapSources); _settings.Current.MapLayerStack=s;
         var slots=MapLayerStackService.Build(s,_settings.Current.MapSources);
-        var signature=System.Text.Json.JsonSerializer.Serialize(new {slots,terrain=_settings.Current.OfflineTerrain,terrain3D=_settings.Current.Terrain3D,osmRoads=_settings.Current.OsmRoads,roadDataRevision=((App)System.Windows.Application.Current).OsmRoads.ConfigurationRevision});
-        if(!force && _mapStackSignature==signature) return;
+        var app = (App)System.Windows.Application.Current;
+        var inventory = app.MapInventory;
+        var activeCompositionIds = slots.Where(slot => slot.Visible).Select(slot => slot.Source?.UnifiedCombinationId).OfType<Guid>().ToHashSet();
+        var compositions = (inventory?.State.Combinations ?? []).Where(item => activeCompositionIds.Contains(item.Id)).ToDictionary(item => item.Id);
+        var compositionFiles = compositions.Values.SelectMany(item => item.Members).Where(member => member.Enabled && !member.Online)
+            .Select(member => inventory?.Files.GetValueOrDefault(member.FileId)).OfType<UnifiedMapFile>()
+            .Where(file => file.Available).DistinctBy(file => file.Id).ToDictionary(file => file.Id);
+        var vectorIds = slots.Where(slot => slot.Visible).Select(slot => slot.Source?.GeoDeskConfigurationId).OfType<Guid>()
+            .Concat(compositionFiles.Values.Where(file => file.Format == UnifiedMapFormat.Gol).Select(file => file.Id));
+        var vectors = app.ConfigureGeoDeskMaps(vectorIds, _settings.Current);
+        var mapIds = slots.Where(slot => slot.Visible).Select(slot => slot.Source?.MapsforgeConfigurationId).OfType<Guid>()
+            .Concat(compositionFiles.Values.Where(file => file.Format == UnifiedMapFormat.Map).Select(file => file.Id));
+        var maps = app.ConfigureMapsforgeMaps(mapIds, _settings.Current);
+        var mounted=app.ConfigureMountedMaps(slots.Where(slot=>slot.Visible).Select(slot=>slot.Source?.OfflineCollectionId).OfType<Guid>()
+            .Concat(compositionFiles.Values.Where(file => file.Format is not (UnifiedMapFormat.Gol or UnifiedMapFormat.Map)).Select(file => file.Id)));
+        var online = compositions.Count == 0 ? [] : UnifiedMaps.OnlineSources(_settings.Current);
+        var onlineRequests = compositions.Values.SelectMany(item => item.Members)
+            .Where(member => member.Enabled && member.Online && online.ContainsKey(member.FileId))
+            .Select(member => online[member.FileId]).DistinctBy(source => source.Id)
+            .Select(source => new RasterLayerSlot("member-" + source.Id.ToString("N"), source,
+                MapTileTemplateParser.Parse(source.UrlTemplate).NormalizedTemplates, true, 1)).ToArray();
+        var mountedSignature=mounted.Select(pair=>new{pair.Key,Layers=pair.Value.Select(l=>new{l.Revision,l.Member,l.Schema,l.Fields,l.Strategy})});
+        var signature=System.Text.Json.JsonSerializer.Serialize(new {slots,onlineRequests,vectors,maps,mountedSignature,terrain=_settings.Current.OfflineTerrain,terrain3D=_settings.Current.Terrain3D,osmRoads=_settings.Current.OsmRoads,roadDataRevision=app.OsmRoads.ConfigurationRevision});
+        var styleOnly=!force && _mapStackSignature==signature && _lastRegisteredMapSlots is not null;
+        var registered = styleOnly ? _lastRegisteredMapSlots! : _bridge.ConfigureRasterLayers([.. slots, .. onlineRequests]);
+        var onlineTemplates = registered.Skip(slots.Count).ToDictionary(slot => slot.Source!.Id, slot => slot.Templates);
+
+        var themes = vectors.Keys.Concat(maps.Keys).Distinct().ToDictionary(id => id, app.ResolveVectorTheme);
+        var themeRevisions = themes.ToDictionary(p => p.Key, p => p.Value?.Revision);
+        var compositionLayers = compositions.ToDictionary(pair => pair.Key, pair =>
+        {
+            var theme = app.VectorThemes.GetExplicitBinding(pair.Key) is not null ? app.ResolveVectorTheme(pair.Key) : null;
+            return pair.Value.Members.Reverse().Where(member => member.Enabled)
+                .Select(member => member.Online
+                    ? onlineTemplates.TryGetValue(member.FileId, out var templates)
+                        ? OnlinePayload(member, online[member.FileId], templates) : null
+                    : compositionFiles.TryGetValue(member.FileId, out var file)
+                        ? app.UnifiedMemberPayload(member, file, vectors, maps, mounted, theme) : null)
+                .OfType<object>().ToArray();
+        });
+        var themeSignature=System.Text.Json.JsonSerializer.Serialize(new{themeRevisions,mounted=mounted.Keys.Select(id=>app.ResolveVectorTheme(id)?.Revision),
+            compositionLayers});
+        if(styleOnly && _mapThemeSignature==themeSignature) return;
         var settingsRevision=++_mapSettingsRevision;
-        slots=_bridge.ConfigureRasterLayers(slots);
-        object Payload(RasterLayerSlot slot) => new {sourceId=slot.Source?.Id,name=slot.Source?.Name,templates=slot.Templates,minZoom=slot.Source?.MinZoom??0,maxZoom=slot.Source?.MaxZoom??19,opacity=slot.Opacity,visible=slot.Visible,attribution=slot.Source?.Attribution??""};
-        await _bridge.SendAsync(MapProtocol.SerializeCommand("SetMapLayerStack",new {settingsRevision,markerDisplayMode=MarkerDisplayMode,@base=Payload(slots[0]),overlay1=Payload(slots[1]),overlay2=Payload(slots[2])}));
+        static object OnlinePayload(UnifiedMapMember member, MapSourceDefinition source, IReadOnlyList<string> templates) =>
+            new { memberKey = member.Id, source = source.Id, online = true, isVector = false, tileSize = 256,
+                source.MinZoom, source.MaxZoom, templates, opacity = member.Opacity };
+        object Payload(RasterLayerSlot slot)
+        {
+            var vector = slot.Source?.GeoDeskConfigurationId is Guid id && vectors.TryGetValue(id, out var version)
+                ? $"https://hikingguide-geodesk.local/{id:N}/{version}/{{z}}/{{x}}/{{y}}.mvt" : null;
+            var isMapsforge = slot.Source?.MapsforgeConfigurationId is Guid;
+            if (slot.Source?.MapsforgeConfigurationId is Guid mapId && maps.TryGetValue(mapId, out var mapRevision))
+                vector = $"https://hikingguide-mapsforge.local/{mapId:N}/{mapRevision}/{{z}}/{{x}}/{{y}}.mvt";
+            var compiled = slot.Source?.VectorConfigurationId is Guid config ? themes.GetValueOrDefault(config) : null;
+            object? theme = compiled is null ? null : new {compiled.Revision, compiled.Name, compiled.Mode, compiled.Background, compiled.Layers, compiled.Images};
+            var offline=slot.Source?.OfflineCollectionId is Guid offlineId && mounted.TryGetValue(offlineId,out var layers)
+                ?layers.Select(layer=>app.MountedPayload(offlineId,layer)).ToArray():[];
+            if (slot.Source?.UnifiedCombinationId is Guid unifiedId && compositionLayers.TryGetValue(unifiedId,out var members))
+                offline = members;
+            var offlineBase = slot.Slot == "base" && slot.Source?.IsLocalCollection == true;
+            if (offlineBase && slot.Source?.UnifiedCombinationId is Guid baseCombination &&
+                compositions.TryGetValue(baseCombination, out var baseConfig) &&
+                baseConfig.Members.Any(member => member.Enabled && member.Online && onlineTemplates.ContainsKey(member.FileId)) &&
+                !baseConfig.Members.Any(member => member.Enabled && !member.Online && compositionFiles.ContainsKey(member.FileId)))
+                offlineBase = false;
+            return new {sourceId=slot.Source?.Id,name=slot.Source?.Name,templates=slot.Templates,vector,theme,offline,vectorMaxZoom=isMapsforge?21:14,
+                offlineBase,minZoom=slot.Source?.MinZoom??0,maxZoom=slot.Source?.MaxZoom??19,opacity=slot.Opacity,visible=slot.Visible,attribution=slot.Source?.Attribution??""};
+        }
+        await _bridge.SendAsync(MapProtocol.SerializeCommand("SetMapLayerStack",new {settingsRevision,markerDisplayMode=MarkerDisplayMode,@base=Payload(registered[0]),overlay1=Payload(registered[1]),overlay2=Payload(registered[2])}));
+        _mapThemeSignature=themeSignature;
+        if(styleOnly) return;
+        _lastRegisteredMapSlots=registered;
         var terrainState=_bridge.ConfigureTerrain3D(_settings.Current.Terrain3D??new());
         if(terrainState.Enabled&&!_terrainCameraInitialized&&_settings.Current.TerrainCamera is {IsValid:true} camera)terrainState=terrainState with{Camera=camera};
         _terrainCameraInitialized=true;
@@ -883,6 +1068,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
                 _terrainCameraInitialized=false;
                 _ = UpdateFavoritesAsync(_favorites, _favoritesVisible);
                 IsReady = true;
+                _publishedTrackData = null;
                 LastMapLibreReadyMilliseconds = value.DurationMilliseconds;
                 MapStatusText = "地图已就绪";
                 _ = SynchronizeTerrainReadyAsync();
@@ -898,7 +1084,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
                 break;
             case "MouseMoved":
                 if (value.Latitude.HasValue && value.Longitude.HasValue)
-                    MouseCoordinateText = $"经纬度：{value.Latitude.Value.ToString("F6", CultureInfo.InvariantCulture)}, {value.Longitude.Value.ToString("F6", CultureInfo.InvariantCulture)}";
+                    MouseCoordinateText = $"经纬度：{CoordinateDisplay.Pair(value.Latitude.Value, value.Longitude.Value)}";
                 break;
             case "MouseLeft":
                 MouseCoordinateText = "经纬度：—";

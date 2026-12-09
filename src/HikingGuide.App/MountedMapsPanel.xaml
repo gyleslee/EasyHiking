@@ -1,0 +1,46 @@
+<UserControl x:Class="HikingGuide.App.MountedMapsPanel"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:HikingGuide.App">
+ <UserControl.Resources><local:MapSizeInMbConverter x:Key="SizeInMb"/></UserControl.Resources>
+ <Grid Margin="10">
+ <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+ <WrapPanel Margin="0,0,0,8">
+   <Button Content="添加离线地图…" Click="OnAdd" Padding="8,4"/>
+   <Button Content="添加 XYZ 目录…" Click="OnXyz" Margin="5,0" Padding="8,4"/>
+   <Button Content="添加文件夹并扫描…" Click="OnFolder" Padding="8,4"/>
+   <Button Content="重新扫描" Click="OnScan" Margin="5,0" Padding="8,4"/>
+   <Button Content="启用 / 禁用" Click="OnToggle" Padding="8,4"/>
+   <Button Content="移除挂载" Click="OnRemove" Margin="5,0" Padding="8,4"/>
+   <Button Content="详细信息" Click="OnDetails" Padding="8,4"/>
+   <Button Content="缓存…" Click="OnCache" Margin="5,0,0,0" Padding="8,4"/>
+   <Button Content="修改名称" Click="RenameMounted" Padding="8,4" Margin="5,0"/>
+   <Button Content="地图组合管理…" Click="OpenUnified" Padding="8,4"/>
+ </WrapPanel>
+ <DataGrid x:Name="Sources" Grid.Row="1" IsReadOnly="True" AutoGenerateColumns="False" CanUserAddRows="False" CanUserResizeColumns="True"
+           SelectionMode="Extended" MouseDoubleClick="OnSourceDoubleClick" PreviewMouseRightButtonDown="OnSourceContext" HorizontalScrollBarVisibility="Auto">
+   <DataGrid.ContextMenu><ContextMenu><MenuItem Header="修改名称" Click="RenameMounted"/></ContextMenu></DataGrid.ContextMenu>
+   <DataGrid.Columns>
+     <DataGridTextColumn Header="名称" Binding="{Binding Name}" Width="150"/>
+     <DataGridTextColumn Header="容器" Binding="{Binding Info.Format}" Width="100"/>
+     <DataGridTextColumn Header="编码" Binding="{Binding Info.EncodingName}" Width="65"/>
+     <DataGridTextColumn Header="层级" Binding="{Binding Info.ZoomText}" Width="75"/>
+     <DataGridTextColumn Header="透明度" Binding="{Binding Transparency}" Width="95"/>
+     <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="85"/>
+     <DataGridTextColumn Header="大小（MB）" Binding="{Binding Bytes, Converter={StaticResource SizeInMb}}" SortMemberPath="Bytes" Width="115"/>
+     <DataGridTextColumn Header="覆盖范围" Binding="{Binding Coverage}" Width="200"/>
+     <DataGridTextColumn Header="最后验证时间" Binding="{Binding Verified.LocalDateTime,StringFormat=g}" Width="135"/>
+     <DataGridTextColumn Header="路径" Binding="{Binding Path}" Width="260"/>
+   </DataGrid.Columns>
+ </DataGrid>
+ <GroupBox Header="离线地图组合" Grid.Row="2" Visibility="Collapsed">
+ <WrapPanel Margin="6">
+   <ComboBox x:Name="Collections" Width="200" DisplayMemberPath="Name" SelectedValuePath="Id" Margin="0,0,6,0"/>
+   <Button Content="新建组合…" Padding="8,4" Click="OnNew"/>
+   <Button Content="编辑组合…" Padding="8,4" Margin="5,0" Click="OnEdit"/>
+   <Button Content="复制组合…" Padding="8,4" Click="OnCopy"/>
+   <Button Content="移除组合" Padding="8,4" Margin="5,0" Click="OnDelete"/>
+ </WrapPanel>
+ </GroupBox>
+ <TextBlock x:Name="Status" Grid.Row="3" TextWrapping="Wrap" Margin="0,6,0,0"/>
+ </Grid>
+ </UserControl>

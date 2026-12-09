@@ -1,4 +1,4 @@
-using System.Net;
+﻿using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -40,6 +40,7 @@ public sealed class RoutingDataStore
     private readonly Func<long> _availableSpaceBytes;
     private readonly string _manifestDirectory;
     private readonly SemaphoreSlim? _routeGate;
+    private readonly Func<Task>? _releaseCurrentData;
     private readonly SemaphoreSlim _updateGate = new(1, 1);
     private readonly JsonSerializerOptions _json = CreateJsonOptions();
     private string CurrentPath => Path.Combine(_root, "current");
@@ -51,12 +52,14 @@ public sealed class RoutingDataStore
         Path.Combine(directory, "routing-data-manifest.json");
 
     public RoutingDataStore(string root, HttpClient? client = null, SemaphoreSlim? routeGate = null,
-        Func<long>? availableSpaceBytes = null, string? manifestDirectory = null)
+        Func<long>? availableSpaceBytes = null, string? manifestDirectory = null,
+        Func<Task>? releaseCurrentData = null)
     {
         _root = Path.GetFullPath(root);
         _manifestDirectory = Path.GetFullPath(manifestDirectory ?? Path.Combine(_root, "manifests"));
         _client = client ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         _routeGate = routeGate;
+        _releaseCurrentData = releaseCurrentData;
         _availableSpaceBytes = availableSpaceBytes ?? (() =>
             new DriveInfo(Path.GetPathRoot(_root)!).AvailableFreeSpace);
     }
@@ -75,7 +78,8 @@ public sealed class RoutingDataStore
         await _updateGate.WaitAsync(cancellationToken);
         try
         {
-            Recover();
+            using var operationLease = AcquireOperationLease();
+            RecoverCore();
             if (!Directory.Exists(CurrentPath)) return new(null, [], false);
             var previous = ReadValidManifest(CurrentPath);
             var known = previous?.Tiles.ToDictionary(tile => tile.FileName,
@@ -148,7 +152,8 @@ public sealed class RoutingDataStore
         await _updateGate.WaitAsync(cancellationToken);
         try
         {
-            Recover();
+            using var operationLease = AcquireOperationLease();
+            RecoverCore();
             if (Directory.Exists(CurrentPath) &&
                 Directory.EnumerateFiles(CurrentPath, "*.rd5").Any()) return false;
             var oldManifestFile = ManifestPath(legacyCurrent);
@@ -213,6 +218,26 @@ public sealed class RoutingDataStore
 
     public void Recover()
     {
+        using var operationLease = AcquireOperationLease();
+        RecoverCore();
+    }
+
+    private FileStream AcquireOperationLease()
+    {
+        Directory.CreateDirectory(_root);
+        try
+        {
+            return new FileStream(Path.Combine(_root, ".routing-update.lock"),
+                FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException exception) when ((exception.HResult & 0xffff) is 32 or 33)
+        {
+            throw new IOException("另一个软件窗口正在下载、导入或检查此路由数据。请等待该操作完成，并关闭重复打开的软件窗口后重试。现有数据不会改动。", exception);
+        }
+    }
+
+    private void RecoverCore()
+    {
         Directory.CreateDirectory(_root);
         var state = File.Exists(StatePath) ? File.ReadAllText(StatePath).Trim() : "Ready";
         if (Directory.Exists(OldPath))
@@ -244,7 +269,8 @@ public sealed class RoutingDataStore
         await _updateGate.WaitAsync(cancellationToken);
         try
         {
-            Recover();
+            using var operationLease = AcquireOperationLease();
+            RecoverCore();
             var tiles = requestedTiles.Distinct().OrderBy(tile => tile.FileName,
                 StringComparer.Ordinal).ToArray();
             foreach (var tile in tiles) BRouterTile.ParseFileName(tile.FileName);
@@ -276,37 +302,8 @@ public sealed class RoutingDataStore
                 if (ReadValidManifest(staging)?.DatasetId != id)
                     throw new InvalidDataException("新下载的路由数据验证失败。");
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_routeGate is not null) await _routeGate.WaitAsync(cancellationToken);
-                try
-                {
-                WriteState("Switching");
-                var hadOld = Directory.Exists(CurrentPath);
-                if (hadOld) Directory.Move(CurrentPath, OldPath);
-                try
-                {
-                    Directory.Move(staging, CurrentPath);
-                    await validateAndRestartBRouter(cancellationToken);
-                    WritePublicManifest(manifest);
-                    WriteState("Ready");
-                    if (hadOld) Directory.Delete(OldPath, recursive: true);
-                    return manifest;
-                }
-                catch
-                {
-                    if (Directory.Exists(CurrentPath)) Directory.Delete(CurrentPath, recursive: true);
-                    if (Directory.Exists(OldPath)) Directory.Move(OldPath, CurrentPath);
-                    var restored = ReadValidManifest(CurrentPath);
-                    if (restored is not null) WritePublicManifest(restored);
-                    WriteState("Ready");
-                    if (Directory.Exists(CurrentPath))
-                    {
-                        try { await validateAndRestartBRouter(CancellationToken.None); }
-                        catch { /* 保留原始验证失败；旧数据仍已恢复到磁盘。 */ }
-                    }
-                    throw;
-                }
-                }
-                finally { _routeGate?.Release(); }
+                await CommitStagingAsync(manifest, validateAndRestartBRouter, cancellationToken);
+                return manifest;
             }
             catch
             {
@@ -332,7 +329,8 @@ public sealed class RoutingDataStore
         await _updateGate.WaitAsync(cancellationToken);
         try
         {
-            Recover();
+            using var operationLease = AcquireOperationLease();
+            RecoverCore();
             var existing = ReadValidManifest(CurrentPath);
             if (Directory.Exists(CurrentPath) &&
                 Directory.EnumerateFiles(CurrentPath, "*.rd5").Any() && existing is null)
@@ -431,29 +429,52 @@ public sealed class RoutingDataStore
         if (_routeGate is not null) await _routeGate.WaitAsync(cancellationToken);
         try
         {
-            WriteState("Switching");
-            var hadCurrent = Directory.Exists(CurrentPath);
-            if (hadCurrent) Directory.Move(CurrentPath, OldPath);
+            var movedOld = false;
+            var installedNew = false;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                // RouteServer holds rd5 handles and its working directory on Windows.
+                // Keep serving during download; release only while the route gate is held.
+                if (_releaseCurrentData is not null) await _releaseCurrentData();
+                cancellationToken.ThrowIfCancellationRequested();
+                WriteState("Switching");
+                if (Directory.Exists(CurrentPath))
+                {
+                    Directory.Move(CurrentPath, OldPath);
+                    movedOld = true;
+                }
                 Directory.Move(StagingPath, CurrentPath);
+                installedNew = true;
                 await restartAndCheck(cancellationToken);
                 WritePublicManifest(manifest);
                 WriteState("Ready");
-                if (hadCurrent) Directory.Delete(OldPath, recursive: true);
             }
             catch
             {
-                if (Directory.Exists(CurrentPath)) Directory.Delete(CurrentPath, recursive: true);
-                if (Directory.Exists(OldPath)) Directory.Move(OldPath, CurrentPath);
+                // A failed health check may leave the NEW engine holding NEW files.
+                // Release those handles before restoring the previous dataset.
+                if (installedNew)
+                {
+                    if (_releaseCurrentData is not null) await _releaseCurrentData();
+                    Directory.Delete(CurrentPath, recursive: true);
+                }
+                if (movedOld) Directory.Move(OldPath, CurrentPath);
                 var restored = ReadValidManifest(CurrentPath);
                 if (restored is not null) WritePublicManifest(restored);
                 WriteState("Ready");
                 if (restored is not null)
                     try { await restartAndCheck(CancellationToken.None); }
-                    catch { /* 保留原始错误，旧数据已恢复。 */ }
+                    catch { /* Preserve the original failure; old bytes remain on disk. */ }
                 throw;
             }
+            // Cleanup is outside rollback: a partial old-directory deletion must
+            // never cause a healthy new dataset to be replaced with partial data.
+            if (movedOld)
+                try { Directory.Delete(OldPath, recursive: true); }
+                catch (IOException) { /* Ready state permits cleanup on next recovery. */ }
+                catch (UnauthorizedAccessException) { }
+
         }
         finally { _routeGate?.Release(); }
     }

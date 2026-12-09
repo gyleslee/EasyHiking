@@ -24,6 +24,9 @@ public sealed partial class MainViewModel
         SelectedProperties.Add(new("轨迹点数",track.GetPointCount().ToString(CultureInfo.CurrentCulture)));
         SelectedProperties.Add(new("说明",track.Description??"—"));
         SelectedProperties.Add(new("原始来源",track.SourceFile??"无"));
+        if (track.Segments.Any(segment => segment.Points.Any(point =>
+                point.SourceElevationFromDem && !point.IsCoordinateEdited)))
+            SelectedProperties.Add(new("高程来源", "规划点高程来自 DEM 高程数据"));
         SelectedProperties.Add(new("轨迹ID",track.Id.ToString()));
         _trackPropertiesCancellation=new();
         _=LoadTrackPropertiesAsync(track,_trackPropertiesCancellation.Token);

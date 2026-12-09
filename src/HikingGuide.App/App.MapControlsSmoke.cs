@@ -11,6 +11,61 @@ using Microsoft.Web.WebView2.Wpf;
 namespace HikingGuide.App;
 public partial class App
 {
+    private async Task<bool> RunMapLayerPickerSmokeAsync(MainWindow window, MainViewModel main, string output)
+    {
+        var checks = new Dictionary<string, bool>();
+        var settings = GlobalSettingsService.Current;
+        MapSourceDefinition Source(string name, MapSourceUsage usage) => new()
+        { Name = name, Usage = usage, UrlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png" };
+        var originalBase = settings.MapLayerStack!.BaseSourceId;
+        var baseOnly = Source("底图专用示例", MapSourceUsage.Base);
+        var overlayOnly = Source("叠加图源示例", MapSourceUsage.Overlay);
+        var secondOverlay = Source("第二个叠加图源", MapSourceUsage.Overlay);
+        var both = Source("通用图源示例", MapSourceUsage.Both);
+        settings.MapSources.AddRange([baseOnly, overlayOnly, secondOverlay, both]);
+        settings.MapLayerStack = settings.MapLayerStack with { Overlay1SourceId = null, Overlay2SourceId = null };
+        GlobalSettingsService.NotifyMapSettingsChanged();
+        window.Width = 1800;
+        await T10ManualLayoutAsync(window);
+        var view = FavoritesPanel.Descendants<MapView>(window).First();
+        var layer = T10ManualField<ComboBox>(view, "MapLayerBox");
+        var source = T10ManualField<ComboBox>(view, "BaseMapSourceBox");
+        bool Contains(Guid id) => source.Items.OfType<MapSourceDefinition>().Any(item => item.Id == id);
+        checks["底图只列可用底图且不能留空"] = layer.SelectedIndex == 0 && Contains(baseOnly.Id) && Contains(both.Id) &&
+            !Contains(overlayOnly.Id) && !Contains(Guid.Empty) && Equals(source.SelectedValue, originalBase);
+        layer.SelectedIndex = 1;
+        await T10ManualLayoutAsync(window);
+        checks["叠加层只列可用叠加图源和空白"] = !Contains(baseOnly.Id) && Contains(overlayOnly.Id) && Contains(both.Id) &&
+            source.Items[0] is MapSourceDefinition { Id: var id, Name: "" } && id == Guid.Empty && Equals(source.SelectedValue, Guid.Empty);
+        source.SelectedValue = overlayOnly.Id;
+        checks["选叠加层1图源即显示"] = settings.MapLayerStack.Overlay1Visible && settings.MapLayerStack.Overlay1SourceId == overlayOnly.Id;
+        layer.SelectedIndex = 2;
+        await T10ManualLayoutAsync(window);
+        source.SelectedValue = secondOverlay.Id;
+        checks["叠加层2和叠加层1独立"] = settings.MapLayerStack.Overlay2Visible && settings.MapLayerStack.Overlay1SourceId == overlayOnly.Id &&
+            settings.MapLayerStack.Overlay2SourceId == secondOverlay.Id;
+        layer.SelectedIndex = 1;
+        await T10ManualLayoutAsync(window);
+        checks["切回叠加层恢复当前选中项"] = Equals(source.SelectedValue, overlayOnly.Id);
+        await CaptureT10ElementAsync(FavoritesPanel.Descendants<ToolBar>(view).First(), System.Windows.Media.Brushes.White,
+            Path.Combine(Path.GetDirectoryName(output)!, "map-layer-toolbar.png"));
+        source.SelectedValue = Guid.Empty;
+        checks["留空关闭叠加层1"] = settings.MapLayerStack.Overlay1SourceId is null && !settings.MapLayerStack.Overlay1Visible && settings.MapLayerStack.Overlay2Visible;
+        settings.MapLayerStack = settings.MapLayerStack with { Overlay1SourceId = overlayOnly.Id, Overlay1Visible = true };
+        GlobalSettingsService.NotifyMapSettingsChanged();
+        checks["全局设置同步到工具栏"] = Equals(source.SelectedValue, overlayOnly.Id);
+        layer.SelectedIndex = 0;
+        await T10ManualLayoutAsync(window);
+        checks["切回底图保留原选择"] = Equals(source.SelectedValue, originalBase);
+        source.SelectedValue = baseOnly.Id;
+        checks["可用底图可切换"] = settings.MapLayerStack.BaseSourceId == baseOnly.Id;
+        await GlobalSettingsService.SaveAsync();
+        await T10ManualLayoutAsync(window);
+        var passed = checks.Values.All(value => value);
+        await File.WriteAllTextAsync(output, JsonSerializer.Serialize(new { Passed = passed, Checks = checks }));
+        return passed;
+    }
+
     private async Task<bool> RunMapControlsSmokeAsync(MainWindow window,MainViewModel main,string output)
     {
         await RunOsmRoadSmokeAsync(window,main,output);

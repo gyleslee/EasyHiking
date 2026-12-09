@@ -293,12 +293,15 @@ export class GpuContourLayer {
   if(!this.active())return;
   const candidates=[],features=[],canvas=document.createElement('canvas');
   const sample=this.config.smooth===false?bilinearHeight:smoothHeight;
-  const before=this.map.getStyle().layers.find(l=>!['background','raster','custom'].includes(l.type)&&!l.id.startsWith('dem-'))?.id;
   if(!this.map.getSource('dem-contour-labels'))this.map.addSource('dem-contour-labels',{type:'geojson',data:empty()});
-  if(!this.map.getLayer('dem-contour-labels'))this.map.addLayer({id:'dem-contour-labels',source:'dem-contour-labels',type:'symbol',minzoom:13,
-   layout:{'icon-image':['get','image'],'icon-pitch-alignment':'viewport','icon-rotation-alignment':'viewport','icon-padding':12},paint:{'icon-opacity':this.config.contourOpacity??1}},before);
-  this.map.setLayoutProperty('dem-contour-labels','icon-image',['get','image']);
-  this.map.setPaintProperty('dem-contour-labels','icon-opacity',this.config.contourOpacity??1);
+  if(!this.map.getLayer('dem-contour-labels')){
+   const order=this.map.getLayersOrder(), before=order[order.indexOf(this.id)+1];
+   this.map.addLayer({id:'dem-contour-labels',source:'dem-contour-labels',type:'symbol',minzoom:13,
+    layout:{'icon-image':['get','image'],'icon-pitch-alignment':'viewport','icon-rotation-alignment':'viewport','icon-padding':12},paint:{'icon-opacity':this.config.contourOpacity??1}},before);
+  }
+  const opacity=this.config.contourOpacity??1;
+  if(this.map.getPaintProperty('dem-contour-labels','icon-opacity')!==opacity)
+   this.map.setPaintProperty('dem-contour-labels','icon-opacity',opacity);
   const color=this.config.color||'#8B5A2B',major=this.config.majorInterval??50;
   const canvasWidth=this.map.getCanvas().clientWidth,canvasHeight=this.map.getCanvas().clientHeight;
   for(let sy=70;sy<canvasHeight-40&&candidates.length<320;sy+=100)for(let sx=70;sx<canvasWidth-40&&candidates.length<320;sx+=120){

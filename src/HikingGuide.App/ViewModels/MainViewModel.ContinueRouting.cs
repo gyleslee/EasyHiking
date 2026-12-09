@@ -23,7 +23,7 @@ public sealed partial class MainViewModel
     {
         var track=selected??_selectedModel as Track??CurrentProject?.ActiveTrack;
         if(CurrentProject is not{} project||track?.EndPoint is not{} end||!project.Tracks.Contains(track))return;
-        var mode=new ComboBox {ItemsSource=new[]{"BRouter路由规划","手绘规划","混合规划"},SelectedIndex=2,Margin=new(0,8,0,14)};
+        var mode=new ComboBox {ItemsSource=new[]{"BRouter规划模式","手绘规划","混合规划","GOL规划模式"},SelectedIndex=2,Margin=new(0,8,0,14)};
         var panel=new StackPanel {Margin=new(18)};
         var window=new Window {Title="继续规划路线",Width=370,Height=215,ResizeMode=ResizeMode.NoResize,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,Owner=System.Windows.Application.Current.MainWindow,Content=panel};
@@ -37,9 +37,8 @@ public sealed partial class MainViewModel
             CancelRoutePlan(false);
         }
         if(IsTrackEditActive)await ExitTrackEditAsync();
-        await StartRoutePlanAsync((RoutePlanningMode)mode.SelectedIndex);
-        if(_routePlan is not{} service)return;
-        _continuationTrack=track;_continuationRevision=track.GeometryRevision;
+        await StartRoutePlanAsync((RoutePlanningMode)mode.SelectedIndex, track);
+        if(_routePlan is not{} service || !ReferenceEquals(_continuationTrack, track))return;
         await AddRoutePointAsync(service,end.Coordinate);
         RoutePlanningStatus="已固定原轨迹终点。请在地图点击下一点；完成后追加到原轨迹，名称、颜色和标注保持不变。";
     }

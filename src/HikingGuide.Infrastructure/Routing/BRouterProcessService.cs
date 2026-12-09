@@ -12,6 +12,8 @@ public sealed class BRouterProcessService : IAsyncDisposable
     private readonly string _segmentsDirectory;
     private readonly string _profilesDirectory;
     private Process? _ownedProcess;
+    private FileStream? _engineLease;
+    private readonly object _leaseSync = new();
 
     public BRouterProcessService(string javaPath, string jarPath, string segmentsDirectory,
         string profilesDirectory)
@@ -29,6 +31,9 @@ public sealed class BRouterProcessService : IAsyncDisposable
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         if (IsRunning) return;
+        // A second app must not start another engine against the same dataset.
+        // The lease lives outside current so it survives directory replacement.
+        if (_ownedProcess is not null) await StopAsync();
         if (!File.Exists(_javaPath)) throw new FileNotFoundException("找不到 BRouter 所需的 Java 运行环境。", _javaPath);
         if (!File.Exists(_jarPath)) throw new FileNotFoundException("找不到 BRouter 本地引擎。", _jarPath);
         var profile = Path.Combine(_profilesDirectory, "shortest.brf");
@@ -52,7 +57,10 @@ public sealed class BRouterProcessService : IAsyncDisposable
                      _profilesDirectory, port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                      "2", "127.0.0.1" })
             info.ArgumentList.Add(argument);
-        var process = Process.Start(info) ?? throw new InvalidOperationException("BRouter 进程启动失败。");
+        EnsureDataAccess();
+        Process process;
+        try { process = Process.Start(info) ?? throw new InvalidOperationException("BRouter 进程启动失败。"); }
+        catch { ReleaseDataAccess(); throw; }
         process.OutputDataReceived += (_, _) => { };
         process.ErrorDataReceived += (_, _) => { };
         process.BeginOutputReadLine();
@@ -98,19 +106,49 @@ public sealed class BRouterProcessService : IAsyncDisposable
         var process = _ownedProcess;
         _ownedProcess = null;
         Port = null;
-        if (process is null) return;
         try
         {
-            if (!process.HasExited)
+            if (process is not null && !process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
                 await process.WaitForExitAsync();
             }
         }
-        finally { process.Dispose(); }
+        finally
+        {
+            process?.Dispose();
+            // Keep dataset ownership during a stop/switch/restart transaction.
+            // Another app may only acquire it after this service is disposed.
+        }
     }
 
-    public async ValueTask DisposeAsync() => await StopAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try { await StopAsync(); }
+        finally { ReleaseDataAccess(); }
+    }
+
+    public void EnsureDataAccess()
+    {
+        lock (_leaseSync)
+        {
+            if (_engineLease is not null) return;
+            try
+            {
+                _engineLease = new FileStream(Path.Combine(Path.GetDirectoryName(_segmentsDirectory)!,
+                    ".brouter-engine.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException exception) when ((exception.HResult & 0xffff) is 32 or 33)
+            {
+                throw new IOException("另一个软件窗口正在使用此BRouter路由数据。请关闭重复打开的软件窗口后重试。", exception);
+            }
+        }
+    }
+
+    private void ReleaseDataAccess()
+    {
+        lock (_leaseSync) { _engineLease?.Dispose(); _engineLease = null; }
+    }
 
     private static int ChooseLoopbackPort()
     {

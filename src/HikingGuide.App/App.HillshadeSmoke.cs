@@ -92,6 +92,22 @@ public partial class App
             await CaptureT10ClientAsync(window,Path.Combine(folder,"T181-透明阴影-完整界面.png"));
             await using(var capture=File.Create(Path.Combine(folder,"T181-透明阴影-地图.png")))
                 await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,capture);
+            await Script("window.hikingGuideTerrainTest.camera(19)");
+            bool highZoomLoaded = false;
+            for (var i=0; i<400; i++)
+            {
+                await Task.Delay(100);
+                state = await Script("window.hikingGuideTerrainTest.inspect()");
+                var shadeLayer = state.GetProperty("layers")[0];
+                if (state.GetProperty("zoom").GetDouble() < 18.9 ||
+                    !state.TryGetProperty("hillshadeMaxZoom",out var maxZoom) || maxZoom.GetInt32() >= 19 ||
+                    shadeLayer.ValueKind != JsonValueKind.Object || !shadeLayer.GetProperty("loaded").GetBoolean()) continue;
+                highZoomLoaded = true;
+                break;
+            }
+            checks["Z19 显示已加载的较低层级阴影瓦片"] = highZoomLoaded;
+            await using(var captureHigh=File.Create(Path.Combine(folder,"Z19-背光阴影.png")))
+                await web.CoreWebView2.CapturePreviewAsync(Microsoft.Web.WebView2.Core.CoreWebView2CapturePreviewImageFormat.Png,captureHigh);
             var manager=new MapSourceManagerWindow(GlobalSettingsService,MapSourceTestService,MapSourceTemplateService){Owner=window};
             manager.Show();manager.LibraryTabs.SelectedIndex=1;await T10ManualLayoutAsync(manager);
             checks["阴影控件仍回显用户强度并解释亮部透明"]=manager.TerrainOpacity.Value==20&&manager.TerrainOpacity.ToolTip?.ToString()?.Contains("不覆盖底图",StringComparison.Ordinal)==true;

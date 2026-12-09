@@ -4,6 +4,7 @@ using HikingGuide.Application.Maps;
 using HikingGuide.Core.Maps;
 using HikingGuide.Core.Models;
 using HikingGuide.Infrastructure.Maps;
+using HikingGuide.Infrastructure.Maps.OfflineTiles;
 namespace HikingGuide.Infrastructure.Tests;
 public sealed class OfflineMapsTests:IDisposable
 {
@@ -59,11 +60,46 @@ public sealed class OfflineMapsTests:IDisposable
         await library.SetEnabledAsync(pack.Id,true);Assert.NotNull(await library.ReadTileAsync(pack.SourceFingerprint,address));source.CoordinateSystem=MapSourceCoordinateSystem.Gcj02;Assert.Null(await library.ReadTileAsync(OfflineMapSourceIdentity.Fingerprint(source),address));
         var file=await File.ReadAllBytesAsync(pack.FilePath);using var metadata=new GZipStream(new MemoryStream(file,(int)BitConverter.ToUInt64(file,24),(int)BitConverter.ToUInt64(file,32)),CompressionMode.Decompress);using var text=new StreamReader(metadata);Assert.DoesNotContain("private-test-secret",await text.ReadToEndAsync());
     }
-    [Fact] public async Task FailuresRemainExplicitPartialCanBeReadAndRetriedToCompletion()
+    [Theory]
+    [InlineData(OfflineDownloadFormat.PMTiles, ".pmtiles")]
+    [InlineData(OfflineDownloadFormat.MBTiles, ".mbtiles")]
+    [InlineData(OfflineDownloadFormat.XYZ, ".xyz")]
+    public async Task FailuresRemainExplicitPartialCanBeReadAndRetriedToCompletion(OfflineDownloadFormat format, string extension)
     {
-        var library=new OfflineMapLibrary(_root);var fetcher=new Fetcher{Fail=true};var downloads=new OfflineMapDownloads(library,fetcher);var task=await downloads.StartAsync("部分下载",Source,Region,13,14,2,100);await Wait(downloads);Assert.Equal(OfflineDownloadState.Failed,task.State);Assert.Empty(library.Packs);Assert.True(task.FailedTiles>0);
+        var library=new OfflineMapLibrary(_root);var fetcher=new Fetcher{Fail=true};var downloads=new OfflineMapDownloads(library,fetcher);var task=await downloads.StartAsync("部分下载",Source,Region,13,14,2,100,format);await Wait(downloads);Assert.Equal(OfflineDownloadState.Failed,task.State);Assert.Empty(library.Packs);Assert.True(task.FailedTiles>0);
         await downloads.SavePartialAsync(task.Id);await Wait(downloads);var partial=Assert.Single(library.Packs);Assert.True(partial.IsPartial);Assert.True(partial.TileCount<partial.PlannedTiles);
-        fetcher.Fail=false;await downloads.ResumeAsync(task.Id);await Wait(downloads);Assert.False(Assert.Single(library.Packs).IsPartial);Assert.Equal(OfflineDownloadState.Completed,task.State);Assert.False(File.Exists(partial.FilePath));
+        var fingerprint = OfflineMapSourceIdentity.Fingerprint(Source);
+        var addresses = OfflineMapCoverage.Enumerate(Region, 13, 14).ToArray();
+        foreach (var address in addresses)
+            Assert.Equal(address.TileId % 3 != 0, await library.ReadTileAsync(fingerprint, address) is not null);
+
+        var reloadedLibrary = new OfflineMapLibrary(_root);
+        var resumed = new OfflineMapDownloads(reloadedLibrary, fetcher);
+        await resumed.InitializeAsync();
+        var resumedTask = Assert.Single(resumed.Tasks);
+        Assert.Equal(format, resumedTask.Format);
+        fetcher.Fail = false;
+        await resumed.ResumeAsync(task.Id);
+        await Wait(resumed);
+        var pack = Assert.Single(reloadedLibrary.Packs);
+        Assert.False(pack.IsPartial);
+        Assert.Equal(OfflineDownloadState.Completed, resumedTask.State);
+        Assert.Equal(format, pack.Format);
+        Assert.EndsWith(extension, pack.FilePath);
+        Assert.False(Path.Exists(partial.FilePath));
+        foreach (var address in addresses)
+            Assert.Equal(Png, (await reloadedLibrary.ReadTileAsync(fingerprint, address))?.Bytes);
+
+        var mounted = await MountedTileCatalog.VerifyAsync(pack.FilePath);
+        Assert.Equal((byte)2, mounted.Info.TileType);
+        if (format == OfflineDownloadFormat.XYZ)
+        {
+            var tile = addresses[0];
+            Assert.Equal(Png, await File.ReadAllBytesAsync(Path.Combine(pack.FilePath,
+                tile.Zoom.ToString(), tile.X.ToString(), tile.Y + ".png")));
+        }
+        await reloadedLibrary.DeleteAsync(pack.Id);
+        Assert.False(Path.Exists(pack.FilePath));
     }
     [Fact] public async Task CancelledPackagingNeverPublishesAndDeletionLeavesOtherFilesAlone()
     {
@@ -76,6 +112,19 @@ public sealed class OfflineMapsTests:IDisposable
         var source=Source;var original=OfflineMapSourceIdentity.Fingerprint(source);source.Name="改名";source.Opacity=.2;source.CacheCapacityMb=12;Assert.Equal(original,OfflineMapSourceIdentity.Fingerprint(source));source.Headers["Authorization"]="changed";Assert.NotEqual(original,OfflineMapSourceIdentity.Fingerprint(source));
         Assert.NotNull(OfflineMapSourceIdentity.DownloadRestriction(new(){UrlTemplate="https://tile.openstreetmap.org/{z}/{x}/{y}.png"}));Assert.DoesNotContain(':',OfflineMapDownloads.SafeName("测试:地图"));Assert.StartsWith("地图_",OfflineMapDownloads.SafeName("CON"));
     }
+    [Fact]
+    public void DownloadRestrictionSkipsLocalVectorAndInvalidRasterWithoutThrowing()
+    {
+        Assert.Contains("本地矢量", OfflineMapSourceIdentity.DownloadRestriction(new()
+        {
+            GeoDeskConfigurationId = Guid.NewGuid(),
+            UrlTemplate = ""
+        }));
+        Assert.NotNull(OfflineMapSourceIdentity.DownloadRestriction(new() { UrlTemplate = "" }));
+        Assert.NotNull(OfflineMapSourceIdentity.DownloadRestriction(new() { UrlTemplate = "https://example.com/{z}/{x}.png" }));
+        Assert.Null(OfflineMapSourceIdentity.DownloadRestriction(Source));
+    }
+
     [Fact] public async Task CorruptPackageIsSkippedAndDoesNotPreventOtherFilesOrOnlineFallback()
     {Directory.CreateDirectory(_root);await File.WriteAllBytesAsync(Path.Combine(_root,"bad.pmtiles"),[1,2,3]);var library=new OfflineMapLibrary(_root);await library.InitializeAsync();Assert.Empty(library.Packs);Assert.NotNull(library.Warning);Assert.Null(await library.ReadTileAsync(new string('F',64),new(10,1,1)));Assert.True(File.Exists(Path.Combine(_root,"bad.pmtiles")));}
     [Fact] public void PortableAndConfiguredInstalledRootsKeepOfflineFilesOutsideDataSubfolder()

@@ -35,15 +35,6 @@ public sealed partial class MainViewModel
             StatusText = $"已将右击位置设为裁剪起点（距起点 {position.DistanceFromTrackStart / 1000:F2} km），请点击第二个边界点。Esc取消。";
         });
     }
-    private void SetSplitSectionMapVisibility(Guid sectionId, bool visible)
-    {
-        if (CurrentProject is not { } project) return;
-        var track = project.Tracks.FirstOrDefault(t => t.GetSplitSections().Any(s => s.Id == sectionId));
-        if (track is null) return;
-        MapLayerVisibility.SetSplitSectionVisible(project.Settings.Map, sectionId, visible); project.MarkDirty();
-        OnPropertyChanged(nameof(WindowTitle));
-        _ = RefreshContextVisibilityAsync(track.Id);
-    }
     private async Task HideContextGeometryAsync(MapEventMessage? value)
     {
         if (!CanTrackContextAction(value, true) || CurrentProject is not { } project || value?.TrackId is not Guid trackId) return;

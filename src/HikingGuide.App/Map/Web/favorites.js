@@ -145,7 +145,7 @@ export class FavoriteMapInteraction {
     const add = text => { const line = document.createElement("div"); line.textContent = text; card.appendChild(line); };
     add(payload.name); add("收藏夹：" + payload.collection); add(payload.description);
     add("海拔：" + (payload.elevation == null ? "无数据" : payload.elevation.toFixed(2) + "米"));
-    add(`纬度：${payload.latitude.toFixed(6)}\n经度：${payload.longitude.toFixed(6)}`);
+    add(`坐标：${Math.abs(payload.latitude).toFixed(6)}°${payload.latitude < 0 ? "S" : "N"}  ${Math.abs(payload.longitude).toFixed(6)}°${payload.longitude < 0 ? "W" : "E"}`);
     if (payload.thumbnailUrl) {
       const image = document.createElement("img"), width = payload.thumbnailWidth || 240, height = payload.thumbnailHeight || 150;
       const scale = Math.min(240 / width, 150 / height); image.style.cssText = `width:${width * scale}px;height:${height * scale}px;object-fit:contain`;

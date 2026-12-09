@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using NetTopologySuite.Geometries;
@@ -13,7 +15,8 @@ public static class OsmRoadVectorTile
         if(z is <0 or >22||tileX<0||tileY<0||tileX>=(1<<z)||tileY>=(1<<z))throw new ArgumentOutOfRangeException(nameof(z));
         var factory=new GeometryFactory();var clip=factory.ToGeometry(new Envelope(-64,Extent+64,-64,Extent+64));
         var keys=new List<string>();var values=new List<string>();var keyMap=new Dictionary<string,uint>();var valueMap=new Dictionary<string,uint>();
-        var features=new List<byte[]>();var seen=new HashSet<string>(StringComparer.Ordinal);var scale=Math.Pow(2,z);
+        var layer=new Proto();layer.Text(1,"roads");ulong featureCount=0;
+        var seen=new HashSet<string>(StringComparer.Ordinal);var scale=Math.Pow(2,z);
         foreach(var chunk in chunks)
         foreach(var feature in chunk.GetProperty("features").EnumerateArray())
         {
@@ -48,23 +51,72 @@ public static class OsmRoadVectorTile
                 var text=property.Value.GetString()??"";if(!valueMap.TryGetValue(text,out var v)){v=(uint)values.Count;valueMap.Add(text,v);values.Add(text);}
                 tags.Add(k);tags.Add(v);
             }
-            var f=new Proto();f.UInt(1,(ulong)features.Count+1);f.Packed(2,tags);f.UInt(3,2);f.Packed(4,geometry);features.Add(f.Bytes());
+            var f=new Proto();f.UInt(1,++featureCount);f.Packed(2,tags);f.UInt(3,2);f.Packed(4,geometry);layer.Message(2,f);
         }
-        var layer=new Proto();layer.Text(1,"roads");foreach(var f in features)layer.Message(2,f);foreach(var k in keys)layer.Text(3,k);
-        foreach(var v in values){var value=new Proto();value.Text(1,v);layer.Message(4,value.Bytes());}
-        layer.UInt(5,Extent);layer.UInt(15,2);var tile=new Proto();tile.Message(3,layer.Bytes());return tile.Bytes();
+        foreach(var k in keys)layer.Text(3,k);
+        foreach(var v in values){var value=new Proto();value.Text(1,v);layer.Message(4,value);}
+        layer.UInt(5,Extent);layer.UInt(15,2);var tile=new Proto();tile.Message(3,layer);return tile.Bytes();
     }
     private static uint Zig(int value)=>unchecked((uint)((value<<1)^(value>>31)));
     private static IEnumerable<T> DistinctAdjacent<T>(this IEnumerable<T> input)
     {var first=true;T? previous=default;foreach(var value in input){if(first||!EqualityComparer<T>.Default.Equals(previous!,value)){yield return value;previous=value;first=false;}}}
-    private sealed class Proto
+    internal sealed class Proto
     {
-        private readonly MemoryStream _stream=new();
-        private void Var(ulong value){while(value>=128){_stream.WriteByte((byte)(value|128));value>>=7;}_stream.WriteByte((byte)value);}
-        public void UInt(int field,ulong value){Var((ulong)(field*8));Var(value);}
-        public void Message(int field,byte[] bytes){Var((ulong)(field*8+2));Var((ulong)bytes.Length);_stream.Write(bytes);}
-        public void Text(int field,string value)=>Message(field,Encoding.UTF8.GetBytes(value));
-        public void Packed(int field,IEnumerable<uint> values){var buffer=new Proto();foreach(var value in values)buffer.Var(value);Message(field,buffer.Bytes());}
-        public byte[] Bytes()=>_stream.ToArray();
+        private readonly ArrayBufferWriter<byte> _buffer = new();
+
+        private void Var(ulong value)
+        {
+            var bytes = _buffer.GetSpan(10);
+            int length = 0;
+            while (value >= 128)
+            {
+                bytes[length++] = (byte)(value | 128);
+                value >>= 7;
+            }
+            bytes[length++] = (byte)value;
+            _buffer.Advance(length);
+        }
+
+        public void UInt(int field, ulong value)
+        {
+            Var((ulong)(field * 8));
+            Var(value);
+        }
+
+        public void Message(int field, Proto message)
+        {
+            var bytes = message._buffer.WrittenSpan;
+            WriteLength(field, bytes.Length);
+            _buffer.Write(bytes);
+        }
+
+        public void Text(int field, string value)
+        {
+            int length = Encoding.UTF8.GetByteCount(value);
+            WriteLength(field, length);
+            _buffer.Advance(Encoding.UTF8.GetBytes(value, _buffer.GetSpan(length)));
+        }
+
+        public void Double(int field, double value)
+        {
+            Var((ulong)(field * 8 + 1));
+            BinaryPrimitives.WriteDoubleLittleEndian(_buffer.GetSpan(8), value);
+            _buffer.Advance(8);
+        }
+
+        public void Packed(int field, IEnumerable<uint> values)
+        {
+            var message = new Proto();
+            foreach (var value in values) message.Var(value);
+            Message(field, message);
+        }
+
+        public byte[] Bytes() => _buffer.WrittenSpan.ToArray();
+
+        private void WriteLength(int field, int length)
+        {
+            Var((ulong)(field * 8 + 2));
+            Var((ulong)length);
+        }
     }
 }
