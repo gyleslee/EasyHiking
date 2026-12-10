@@ -67,7 +67,7 @@ public static class MapProtocol
         "RoutePlanningUndoRequested",
         "TerrainStateChanged", "TerrainUnavailable", "TerrainEditBlocked",
         "FavoriteClicked", "FavoriteRightClicked", "FavoritesSmokeCompleted", "FavoriteHoverEntered", "FavoriteHoverLeft", "FavoriteDragStarted", "FavoriteDragCompleted", "FavoriteDragCanceled", "FavoriteLinkRequested",
-        "MapReady", "ViewChanged", "TrackClicked", "TrackSelectionCleared", "SplitSectionClicked", "SplitSectionContextMenuRequested", "TrackContextMenuRequested", "WaypointClicked", "GuideNodeClicked", "GuideSegmentClicked", "MediaOpenRequested", "MediaThumbnailRequested", "MediaThumbnailReady", "WaypointDragEnded", "GuideNodeDragEnded", "TrackSnapLocationPicked", "MarkerAddLocationPicked", "MapRightClicked", "MarkerRightClicked", "MouseMoved", "MouseLeft", "MapError", "TileError", "RenderMetrics", "InteractionSmokeCompleted", "TrackEditLineClicked", "TrackPointDragEnded", "TrackEditPreviewCancelled", "RoutePlanningPointPicked"
+        "MapReady", "ViewChanged", "TrackClicked", "TrackSelectionCleared", "SplitSectionClicked", "SplitSectionContextMenuRequested", "TrackContextMenuRequested", "WaypointClicked", "GuideNodeClicked", "GuideSegmentClicked", "MediaOpenRequested", "MediaThumbnailRequested", "MediaThumbnailReady", "LocalTrackThumbnailRequested", "LocalTrackPhotosOpened", "WaypointDragEnded", "GuideNodeDragEnded", "TrackSnapLocationPicked", "MarkerAddLocationPicked", "MapRightClicked", "MarkerRightClicked", "MouseMoved", "MouseLeft", "MapError", "TileError", "RenderMetrics", "InteractionSmokeCompleted", "TrackEditLineClicked", "TrackPointDragEnded", "TrackEditPreviewCancelled", "RoutePlanningPointPicked"
     };
 
     private static Guid? ReadGuid(JsonElement root, string name) =>

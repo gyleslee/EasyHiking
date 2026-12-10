@@ -290,7 +290,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
             _selectedSplitSectionIds = [];
             _selectedTrackIds = [];
         }
-        if (_bridge is IMediaMapBridge mediaBridge) mediaBridge.ClearMediaThumbnails();
+        if (switched && _bridge is IMediaMapBridge mediaBridge) mediaBridge.ClearMediaThumbnails();
         _temporaryVisibleTrackId = null;
         _selection = MapSelection.None;
         _lastDisplayData = null;
@@ -1049,6 +1049,11 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
 
     private void OnMapEvent(object? sender, MapEventMessage value)
     {
+        if (value.Type is "LocalTrackThumbnailRequested" or "LocalTrackPhotosOpened")
+        {
+            HandleLocalTrackPhotoEvent(value);
+            return;
+        }
         if(HandleTerrainEvent(value))return;
         if (value.Type is "FavoriteClicked" or "FavoriteRightClicked" or "FavoritesSmokeCompleted" or "FavoriteHoverEntered" or "FavoriteHoverLeft" or "FavoriteDragStarted" or "FavoriteDragCompleted" or "FavoriteDragCanceled" or "FavoriteLinkRequested")
         {
@@ -1267,6 +1272,8 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         _renderCancellation?.Dispose();
         _viewCancellation?.Cancel();
         _viewCancellation?.Dispose();
+        _localTrackPhotoRequests?.Cancel();
+        _localTrackPhotoRequests?.Dispose();
         if (_bridge is not null)
         {
             _bridge.EventReceived -= OnMapEvent;

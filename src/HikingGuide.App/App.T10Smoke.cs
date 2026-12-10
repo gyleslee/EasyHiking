@@ -78,6 +78,8 @@ public partial class App
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_OFFLINE_G6_TEST")=="1")return await RunMountedMapsSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="mixed-online")return await RunMixedOnlineCombinationSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="combination-ui")return await RunCombinationManagerSmokeAsync(window,main,output);
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="combination-selection")
+                return await RunCombinationSelectionSmokeAsync(window, output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_UNIFIED_G7_TEST")=="1")return await RunUnifiedMapsSmokeAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_G7_MIGRATION_TEST")=="1")return await RunUnifiedMapsMigrationAsync(window,main,output);
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_THEME_G3_TEST")=="1")return await RunThemeG3SmokeAsync(window,main,output);

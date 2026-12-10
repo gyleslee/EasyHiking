@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using HikingGuide.App.ViewModels;
+using HikingGuide.Core.Software;
 using HikingGuide.Infrastructure.Maps.GeoDesk;
 using HikingGuide.Infrastructure.Maps.OfflineTiles;
 using HikingGuide.Infrastructure.Projects;
@@ -13,6 +14,60 @@ namespace HikingGuide.App;
 
 public partial class App
 {
+    private async Task<bool> RunCombinationSelectionSmokeAsync(MainWindow window, string output)
+    {
+        var checks = new Dictionary<string, bool>();
+        string? error = null;
+        var dialog = new UnifiedMapWindow(GlobalSettingsService, UnifiedMapFormat.Online) { Owner = window };
+        try
+        {
+            dialog.Show();
+            await T10ManualLayoutAsync(dialog);
+            var combinations = T10ManualField<ListBox>(dialog, "combinations");
+            var members = T10ManualField<ListBox>(dialog, "members");
+            var files = T10ManualField<ListBox>(dialog, "files");
+            checks["三个区域均可多选"] = new[] { combinations, members, files }
+                .All(list => list.SelectionMode == SelectionMode.Extended);
+            for (var i = 0; i < 2; i++)
+            {
+                T10ManualInvoke(dialog, "New");
+                T10ManualField<TextBox>(dialog, "renameEditor").Text = $"多选验收 {i + 1}";
+                T10ManualInvoke(dialog, "FinishRename", true);
+            }
+            UnifiedMapWindow.SelectRange(combinations, 0, 1, []);
+            checks["按范围选中两个地图组合"] = combinations.SelectedItems.Count == 2;
+            T10ManualInvoke(dialog, "Copy");
+            var state = MapRegistry.Read().State.Combinations;
+            checks["批量复制生成两个独立组合"] = state.Count(item => item.Name.EndsWith("副本")) == 2;
+            var active = state[0].Id;
+            combinations.SelectedIndex = 0;
+            UnifiedMapWindow.SelectRange(files, 0, 2, []);
+            T10ManualInvoke(dialog, "AddSelected");
+            var original = MapRegistry.Read().State.Combinations.Single(item => item.Id == active).Members;
+            checks["右侧拖选范围可一次添加三张地图"] = original.Length == 3;
+            UnifiedMapWindow.SelectRange(members, 1, 2, []);
+            T10ManualInvoke(dialog, "StepMembers", true);
+            var moved = MapRegistry.Read().State.Combinations.Single(item => item.Id == active).Members;
+            checks["批量上移保留所选相对顺序"] = moved.Select(item => item.Id)
+                .SequenceEqual(new[] { original[1].Id, original[2].Id, original[0].Id });
+            T10ManualField<TextBox>(dialog, "opacity").Text = "64";
+            T10ManualInvoke(dialog, "ApplyMember");
+            var adjusted = MapRegistry.Read().State.Combinations.Single(item => item.Id == active).Members;
+            checks["只给选中的成员批量应用修改项"] = adjusted[0].Opacity == .64 &&
+                adjusted[1].Opacity == .64 && adjusted[2].Opacity == 1;
+            await CaptureT10ClientAsync(dialog, Path.Combine(Path.GetDirectoryName(output)!, "批量操作.png"));
+            T10ManualInvoke(dialog, "Remove");
+            checks["只移除选中的成员"] = MapRegistry.Read().State.Combinations.Single(item => item.Id == active)
+                .Members.Select(item => item.Id).SequenceEqual([original[0].Id]);
+        }
+        catch (Exception exception) { error = exception.ToString(); }
+        finally { dialog.Close(); window.ApproveAutomationClose(); }
+        var passed = error is null && checks.Values.All(value => value);
+        await File.WriteAllTextAsync(output, JsonSerializer.Serialize(new { passed, checks, error },
+            new JsonSerializerOptions { WriteIndented = true }));
+        return passed;
+    }
+
     private async Task<bool> RunCombinationManagerSmokeAsync(MainWindow window, MainViewModel main, string output)
     {
         var checks = new Dictionary<string, bool>();
@@ -345,7 +400,7 @@ public partial class App
         try
         {
             for(int i=0;i<240&&!main.Map.IsReady;i++)await Task.Delay(150);
-            checks["重启后真实地图页面及 V2.0.0"] = main.Map.IsReady&&window.Title.Contains("V2.0.0");
+            checks["重启后真实地图页面及当前版本"] = main.Map.IsReady && window.Title.Contains(SoftwareIdentity.DisplayVersion);
             checks["旧提供者清单原样保留"] = Directory.Exists(backup)&&new[]{"pbf-map-catalog.json","mapsforge-catalog.json","offline-mounts.json"}
                 .Where(name=>File.Exists(Path.Combine(backup,name))).All(name=>File.Exists(Path.Combine(root,name))&&
                     (Path.GetFileName(output)=="Restart.json"||File.ReadAllBytes(Path.Combine(root,name)).SequenceEqual(File.ReadAllBytes(Path.Combine(backup,name)))));
@@ -397,7 +452,7 @@ public partial class App
         try
         {
             await Wait(()=>Task.FromResult(main.Map.IsReady),"地图页面未准备就绪");
-            results["真实窗口运行 V2.0.0"] = window.Title.Contains("V2.0.0");
+            results["真实窗口运行当前版本"] = window.Title.Contains(SoftwareIdentity.DisplayVersion);
             var original=GlobalSettingsService.Current.MapLayerStack;
             var initial=MapInventory!;
             var oldIds=GlobalSettingsService.Current.MapSources.Where(source=>source.IsLocalCollection&&!source.ManagedMountedFile)

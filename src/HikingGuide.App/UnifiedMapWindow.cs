@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using HikingGuide.Application.Maps;
 using HikingGuide.Infrastructure.Maps.Themes;
 using HikingGuide.Infrastructure.Maps.Mapsforge;
@@ -14,8 +15,8 @@ internal sealed class UnifiedMapWindow : Window
 {
     private readonly App app = (App)System.Windows.Application.Current;
     private readonly IGlobalSettingsService settings;
-    private readonly ListBox combinations = new();
-    private readonly ListBox members = new() { AllowDrop = true };
+    private readonly ListBox combinations = new() { SelectionMode = SelectionMode.Extended };
+    private readonly ListBox members = new() { SelectionMode = SelectionMode.Extended, AllowDrop = true };
     private readonly ListBox files = new() { SelectionMode = SelectionMode.Extended };
     private readonly ComboBox formats = new();
     private ListBoxItem? renameRow;
@@ -38,9 +39,9 @@ internal sealed class UnifiedMapWindow : Window
     private readonly Dictionary<Guid, UnifiedMapFile> library;
     private readonly List<UnifiedMapCombination> drafts;
     private UnifiedMapCombination? draft;
-    private Guid? dragged;
-    private Point press;
+    private bool sweepingSelection;
     private bool refreshingMemberRows;
+    private (string Opacity, string? Mode) shownMemberValues;
     private readonly string boundsPath = Path.Combine(new ApplicationDataPaths().RootDirectory,"unified-map-window.json");
 
     public UnifiedMapWindow(IGlobalSettingsService settings, UnifiedMapFormat sourceFormat)
@@ -68,28 +69,28 @@ internal sealed class UnifiedMapWindow : Window
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Content = layout;
 
-        combinations.SelectionChanged += (_,_) => ChooseCombination();
+        combinations.SelectionChanged += (_,_) => { if (!sweepingSelection) ChooseCombination(); };
+        BindSelectionDrag(combinations, ChooseCombination);
         ActionItem[] combinationActions =
         [
             new("新建", New),
             new("复制", Copy, () => SelectedCombination is not null),
-            new("重命名", Rename, () => draft is not null),
-            new("删除", Delete, () => draft is not null),
+            new("重命名", Rename, HasEditableCombinationSelection),
+            new("删除", Delete, HasEditableCombinationSelection),
             new("详情", Details, () => SelectedCombination is not null),
-            new("覆盖范围", Coverage, () => SelectedCombination is not null)
+            new("覆盖范围", Coverage, () => combinations.SelectedItems.Count == 1)
         ];
         AddPane(layout, 0, "地图组合", combinations, combinationActions);
         Closing += (_, _) => FinishRename();
 
         members.DisplayMemberPath = nameof(Choice.Label);
-        members.SelectionChanged += (_, _) => { if (!refreshingMemberRows) ShowMember(); };
-        members.PreviewMouseLeftButtonDown += (_,e) => { press=e.GetPosition(members); dragged=ItemAt(members,e.OriginalSource)?.Id; };
-        members.MouseMove += (_,e) =>
+        members.SelectionChanged += (_, _) => { if (!refreshingMemberRows && !sweepingSelection) ShowMember(); };
+        BindSelectionDrag(members, ShowMember, () =>
         {
-            if (e.LeftButton != MouseButtonState.Pressed || dragged is not Guid id || !Moved(members,e)) return;
-            dragged=null;
-            DragDrop.DoDragDrop(members,new DataObject("EasyHikingMember",id.ToString()),DragDropEffects.Move);
-        };
+            var selected = SelectedMemberIds();
+            if (selected.Count > 0)
+                DragDrop.DoDragDrop(members, new DataObject("EasyHikingMember", string.Join(";", selected)), DragDropEffects.Move);
+        });
         members.DragOver += (_,e) =>
         {
             e.Effects = e.Data.GetDataPresent("EasyHikingFiles") ? DragDropEffects.Copy :
@@ -103,20 +104,19 @@ internal sealed class UnifiedMapWindow : Window
             else if (e.Data.GetData("EasyHikingMember") is string id && draft is not null)
             {
                 int index = Array.FindIndex(draft.Members,member=>member.Id==ItemAt(members,e.OriginalSource)?.Id);
-                Move(Guid.Parse(id),index < 0 ? draft.Members.Length-1 : index);
+                MoveMembers(id.Split(';').Select(Guid.Parse).ToHashSet(), index);
             }
         };
-        bool CanMoveUp() => draft is not null && members.SelectedIndex > 0;
-        bool CanMoveDown() => draft is not null && members.SelectedIndex >= 0 &&
-            members.SelectedIndex < members.Items.Count - 1;
+        bool CanMoveUp() => CanMoveMembers(up: true);
+        bool CanMoveDown() => CanMoveMembers(up: false);
         bool HasMember() => SelectedMember() is not null;
         ActionItem applyMember = new("应用成员设置", ApplyMember, HasMember);
         AddPane(layout, 1, "成员顺序（上方压在下方）", members,
         [
-            new("置顶", () => MoveSelected(0), CanMoveUp),
-            new("上移", () => MoveSelected(members.SelectedIndex - 1), CanMoveUp),
-            new("下移", () => MoveSelected(members.SelectedIndex + 1), CanMoveDown),
-            new("置底", () => MoveSelected(int.MaxValue), CanMoveDown),
+            new("置顶", () => MoveMembers(SelectedMemberIds(), 0), CanMoveUp),
+            new("上移", () => StepMembers(up: true), CanMoveUp),
+            new("下移", () => StepMembers(up: false), CanMoveDown),
+            new("置底", () => MoveMembers(SelectedMemberIds(), -1), CanMoveDown),
             new("设置透明度…", SetMemberOpacity, HasMember),
             new("移除", Remove, HasMember)
         ], extraMenuAction: applyMember);
@@ -126,13 +126,12 @@ internal sealed class UnifiedMapWindow : Window
         formats.SelectionChanged += (_,_) => ListFiles();
         files.DisplayMemberPath = nameof(UnifiedMapFile.Display);
         files.MouseDoubleClick += (_,_) => AddSelected();
-        files.PreviewMouseLeftButtonDown += (_,e) => press=e.GetPosition(files);
-        files.MouseMove += (_,e) =>
+        BindSelectionDrag(files, oldDrag: () =>
         {
-            if (e.LeftButton != MouseButtonState.Pressed || !Moved(files,e) || files.SelectedItems.Count==0) return;
+            if (files.SelectedItems.Count==0) return;
             var ids = string.Join(";",files.SelectedItems.OfType<UnifiedMapFile>().Select(file=>file.Id));
             DragDrop.DoDragDrop(files,new DataObject("EasyHikingFiles",ids),DragDropEffects.Copy);
-        };
+        });
         AddPane(layout, 2, "地图来源", files,
             [new("添加所选", AddSelected, () => draft is not null && files.SelectedItems.Count > 0)], formats);
 
@@ -172,11 +171,80 @@ internal sealed class UnifiedMapWindow : Window
     private sealed record ThemeChoice(string? Id,string Label);
     private static Choice? ItemAt(ListBox box, object original) => original is DependencyObject item
         ? (ItemsControl.ContainerFromElement(box,item) as ListBoxItem)?.DataContext as Choice : null;
-    private bool Moved(IInputElement target, MouseEventArgs e) =>
-        (e.GetPosition(target)-press).Length > SystemParameters.MinimumHorizontalDragDistance;
+    private void BindSelectionDrag(ListBox list, Action? selectionCompleted = null, Action? oldDrag = null)
+    {
+        var start = -1;
+        var previous = -1;
+        var origin = new Point();
+        object[] retained = [];
+        var alternateDrag = false;
+        list.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is not Visual source ||
+                renameEditor is not null && (ReferenceEquals(source, renameEditor) || source.IsDescendantOf(renameEditor)) ||
+                ItemsControl.ContainerFromElement(list, source) is not ListBoxItem row) return;
+            start = list.ItemContainerGenerator.IndexFromContainer(row);
+            origin = e.GetPosition(list);
+            retained = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? list.SelectedItems.Cast<object>().ToArray() : [];
+            alternateDrag = oldDrag is not null && Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+            if (alternateDrag)
+            {
+                if (!row.IsSelected) list.SelectedIndex = start;
+                e.Handled = true;
+            }
+        };
+        list.PreviewMouseMove += (_, e) =>
+        {
+            if (start < 0 || e.LeftButton != MouseButtonState.Pressed) return;
+            var point = e.GetPosition(list);
+            if (previous < 0 && Math.Abs(point.Y - origin.Y) < SystemParameters.MinimumVerticalDragDistance &&
+                Math.Abs(point.X - origin.X) < SystemParameters.MinimumHorizontalDragDistance) return;
+            if (alternateDrag) { start = -1; oldDrag!(); return; }
+            var scroll = FavoritesPanel.Descendants<ScrollViewer>(list).FirstOrDefault();
+            if (point.Y < 8) scroll?.LineUp();
+            else if (point.Y > list.ActualHeight - 20) scroll?.LineDown();
+            var position = new Point(origin.X, Math.Clamp(point.Y, 0, Math.Max(0, list.ActualHeight - 20)));
+            if (list.InputHitTest(position) is not DependencyObject hit ||
+                ItemsControl.ContainerFromElement(list, hit) is not ListBoxItem row)
+                return;
+            var end = list.ItemContainerGenerator.IndexFromContainer(row);
+            if (end < 0 || end == previous) return;
+            if (previous < 0 && !list.CaptureMouse()) return;
+            previous = end;
+            sweepingSelection = true;
+            SelectRange(list, start, end, retained);
+            e.Handled = true;
+        };
+        list.PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            if (previous >= 0) e.Handled = true;
+            Finish();
+            if (list.IsMouseCaptured) list.ReleaseMouseCapture();
+        };
+        list.LostMouseCapture += (_, e) => { if (ReferenceEquals(e.OriginalSource, list)) Finish(); };
+
+        void Finish()
+        {
+            var dragged = previous >= 0;
+            start = previous = -1;
+            sweepingSelection = false;
+            if (dragged) selectionCompleted?.Invoke();
+        }
+    }
+
+    internal static void SelectRange(ListBox list, int start, int end, IEnumerable<object> retained)
+    {
+        var first = Math.Min(start, end);
+        var last = Math.Max(start, end);
+        list.SelectedItems.Clear();
+        foreach (var item in Enumerable.Range(first, last - first + 1).Select(i => list.Items[i]).Concat(retained).Distinct())
+            list.SelectedItems.Add(item);
+    }
 
     private sealed record ActionItem(string Text, Action Click, Func<bool>? CanExecute = null);
     private Choice? SelectedCombination => (combinations.SelectedItem as ListBoxItem)?.Tag as Choice;
+    private Choice[] SelectedCombinations() => combinations.SelectedItems.OfType<ListBoxItem>().Select(row => (Choice)row.Tag).ToArray();
+    private bool HasEditableCombinationSelection() => SelectedCombinations() is { Length: > 0 } items && items.All(item => !item.Legacy);
 
     private static WrapPanel Buttons(params ActionItem[] actions)
     {
@@ -265,7 +333,7 @@ internal sealed class UnifiedMapWindow : Window
         ListMembers();
         if(item?.Legacy==true) status.Text="旧版组合由原读取器继续处理。复制后逐成员显示，原组合的专用重叠、字段映射仍保留在原组合。";
     }
-    private void ListMembers(Guid? select = null, bool preserveEditor = false)
+    private void ListMembers(Guid? select = null, bool preserveEditor = false, IReadOnlySet<Guid>? selection = null)
     {
         var ids = draft?.Members.Select(member => new Choice(member.Id,
             $"不透明度 {OpacityText(member.Opacity)}%  ·  " +
@@ -279,6 +347,11 @@ internal sealed class UnifiedMapWindow : Window
         {
             members.ItemsSource = ids;
             members.SelectedItem = ids.FirstOrDefault(item => item.Id == select) ?? ids.FirstOrDefault();
+            if (selection is not null)
+            {
+                members.SelectedItems.Clear();
+                foreach (var item in ids.Where(item => selection.Contains(item.Id))) members.SelectedItems.Add(item);
+            }
         }
         finally { refreshingMemberRows = false; }
         if (!preserveEditor) ShowMember();
@@ -324,18 +397,38 @@ internal sealed class UnifiedMapWindow : Window
     }
     private void Copy()
     {
-        var item = SelectedCombination;
-        if(item is null)return;
-        var original=draft;
-        var legacy=inventory.Legacy.FirstOrDefault(value=>value.Id==item.Id);
-        var copy=new UnifiedMapCombination(Guid.NewGuid(),(original?.Name??legacy?.Name??"地图组合")+" 副本",
-            original?.Members.Select(member=>member with {Id=Guid.NewGuid()}).ToArray()
-            ?? legacy?.Members.DistinctBy(member=>member.FileId).Select(member=>member with{Id=Guid.NewGuid()}).ToArray()??[]);
-        if (!Persist(copy.Id, copy)) return;
-        drafts.Add(copy); ListCombinations(copy.Id);
+        var copies = SelectedCombinations().Select(item =>
+        {
+            var original = drafts.FirstOrDefault(value => value.Id == item.Id);
+            var legacy = inventory.Legacy.FirstOrDefault(value => value.Id == item.Id);
+            var source = original?.Members ?? legacy?.Members.DistinctBy(member => member.FileId).ToArray() ?? [];
+            return new UnifiedMapCombination(Guid.NewGuid(), (original?.Name ?? legacy?.Name ?? item.Label) + " 副本",
+                source.Select(member => member with { Id = Guid.NewGuid() }).ToArray());
+        }).ToArray();
+        if (copies.Length == 0 || !Persist(copies.ToDictionary(item => item.Id, item => (UnifiedMapCombination?)item))) return;
+        drafts.AddRange(copies);
+        ListCombinations(copies[0].Id);
     }
     private void Rename()
     {
+        if (!HasEditableCombinationSelection()) return;
+        var selected = SelectedCombinations();
+        if (selected.Length > 1)
+        {
+            var changes = new Dictionary<Guid, UnifiedMapCombination?>();
+            foreach (var item in selected)
+            {
+                var value = FavoritesDialogs.Prompt(this, $"重命名地图组合（{changes.Count + 1}/{selected.Length}）",
+                    item.Label, item.Label)?.Trim();
+                if (string.IsNullOrEmpty(value)) return;
+                changes.Add(item.Id, drafts.First(combo => combo.Id == item.Id) with { Name = value });
+            }
+            if (!Persist(changes)) return;
+            for (var i = 0; i < drafts.Count; i++)
+                if (changes.TryGetValue(drafts[i].Id, out var change)) drafts[i] = change!;
+            ListCombinations(selected[0].Id);
+            return;
+        }
         if (draft is null || combinations.SelectedItem is not ListBoxItem row) return;
         if (renameRow == row) return;
         FinishRename();
@@ -359,19 +452,29 @@ internal sealed class UnifiedMapWindow : Window
     }
     private void Delete()
     {
-        if(draft is null || MessageBox.Show(this,$"从图源库删除「{draft.Name}」？","删除地图组合",
+        if (!HasEditableCombinationSelection()) return;
+        var selected = SelectedCombinations();
+        if (MessageBox.Show(this, $"从图源库删除以下 {selected.Length} 个组合？\n{string.Join("\n", selected.Select(item => item.Label))}", "删除地图组合",
             MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-        if (Persist(draft.Id, null)) { drafts.Remove(draft); ListCombinations(); }
+        var changes = selected.ToDictionary(item => item.Id, _ => (UnifiedMapCombination?)null);
+        if (Persist(changes)) { drafts.RemoveAll(item => changes.ContainsKey(item.Id)); ListCombinations(); }
     }
     private void Details()
     {
+        if (combinations.SelectedItems.Count > 1)
+        {
+            status.Text = string.Join("；", SelectedCombinations().Select(item =>
+                $"{item.Label} · {drafts.FirstOrDefault(value => value.Id == item.Id)?.Members.Length ??
+                    inventory.Legacy.FirstOrDefault(value => value.Id == item.Id)?.Members.Length ?? 0} 个成员"));
+            return;
+        }
         if(draft is not null)status.Text=$"{draft.Name} · {draft.Members.Length} 个成员 · {draft.Id}";
         else if(SelectedCombination is { } choice)status.Text=choice.Label+" · "+choice.Id;
     }
     private void Coverage()
     {
         var catalog=new MapsforgeCatalog(new ApplicationDataPaths().RootDirectory).Read();
-        if(SelectedCombination is not { } selected)return;
+        if (combinations.SelectedItems.Count != 1 || SelectedCombination is not { } selected) return;
         var item=catalog.Combinations.FirstOrDefault(combo=>combo.Id==selected.Id);
         if(item is null && draft is not null)
         {
@@ -391,22 +494,53 @@ internal sealed class UnifiedMapWindow : Window
             .Where(file => (file.Format != UnifiedMapFormat.Online || file.Available) && used.Add(file.Id))
             .Select(file => new UnifiedMapMember(Guid.NewGuid(), file.Id, Online: file.Format == UnifiedMapFormat.Online)).ToArray();
         if(additions.Length==0)return;
-        if (Replace(draft with{Members=[..additions,..draft.Members]})) ListMembers(additions[0].Id);
+        if (Replace(draft with{Members=[..additions,..draft.Members]}))
+            ListMembers(selection: additions.Select(item => item.Id).ToHashSet());
     }
     private void Remove()
     {
-        if(draft is null || members.SelectedItem is not Choice selected)return;
-        if (Replace(draft with{Members=draft.Members.Where(member=>member.Id!=selected.Id).ToArray()})) ListMembers();
+        var selected = SelectedMemberIds();
+        if (draft is null || selected.Count == 0) return;
+        if (Replace(draft with { Members = draft.Members.Where(member => !selected.Contains(member.Id)).ToArray() })) ListMembers();
     }
-    private void MoveSelected(int index) { if(members.SelectedItem is Choice value)Move(value.Id,index); }
-    private void Move(Guid id,int index)
+
+    private HashSet<Guid> SelectedMemberIds() => members.SelectedItems.OfType<Choice>().Select(item => item.Id).ToHashSet();
+
+    private bool CanMoveMembers(bool up)
     {
-        if(draft is null)return;
-        var ordered=draft.Members.ToList();
-        var current=ordered.FindIndex(member=>member.Id==id);
-        if(current<0)return;
-        var member=ordered[current];ordered.RemoveAt(current);ordered.Insert(Math.Clamp(index,0,ordered.Count),member);
-        if (Replace(draft with{Members=ordered.ToArray()})) ListMembers(id);
+        if (draft is null) return false;
+        var selected = SelectedMemberIds();
+        var ordered = draft.Members;
+        for (var i = 1; i < ordered.Length; i++)
+            if (selected.Contains(ordered[i].Id) != selected.Contains(ordered[i - 1].Id) &&
+                selected.Contains(ordered[i].Id) == up) return true;
+        return false;
+    }
+
+    private void StepMembers(bool up)
+    {
+        if (draft is null || !CanMoveMembers(up)) return;
+        var selected = SelectedMemberIds();
+        var ordered = draft.Members.ToArray();
+        for (var i = 1; i < ordered.Length; i++)
+        {
+            var from = up ? i : ordered.Length - 1 - i;
+            var to = up ? from - 1 : from + 1;
+            if (selected.Contains(ordered[from].Id) && !selected.Contains(ordered[to].Id))
+                (ordered[from], ordered[to]) = (ordered[to], ordered[from]);
+        }
+        if (Replace(draft with { Members = ordered })) ListMembers(selection: selected);
+    }
+
+    private void MoveMembers(IReadOnlySet<Guid> selected, int index)
+    {
+        if (draft is null || selected.Count == 0) return;
+        var original = draft.Members;
+        var remaining = original.Where(item => !selected.Contains(item.Id)).ToList();
+        var insert = index < 0 ? remaining.Count : original.Take(index)
+            .Count(item => !selected.Contains(item.Id));
+        remaining.InsertRange(insert, original.Where(item => selected.Contains(item.Id)));
+        if (Replace(draft with { Members = remaining.ToArray() })) ListMembers(selection: selected);
     }
     private UnifiedMapMember? SelectedMember() => draft?.Members.FirstOrDefault(member=>member.Id==(members.SelectedItem as Choice)?.Id);
     private void ShowMember()
@@ -422,6 +556,8 @@ internal sealed class UnifiedMapWindow : Window
         themes.SelectedItem=themes.Items.OfType<ThemeChoice>().FirstOrDefault(item=>item.Id==member?.ThemeId);
         ShowModes(member?.Mode);
         categories.Text=string.Join("，",member?.Categories??[]);
+        shownMemberValues = (opacity.Text, (modes.SelectedItem as ThemeChoice)?.Id);
+        applyMemberButton.ToolTip = members.SelectedItems.Count > 1 ? "将本次修改的项目应用到所选成员。" : null;
     }
     private void ShowModes(string? selected)
     {
@@ -444,46 +580,67 @@ internal sealed class UnifiedMapWindow : Window
     private void SetMemberOpacity()
     {
         if (SelectedMember() is not { } member) return;
-        var mapName = library.GetValueOrDefault(member.FileId)?.Name ?? "当前成员地图";
+        var ids = SelectedMemberIds();
+        var mapName = ids.Count == 1 ? library.GetValueOrDefault(member.FileId)?.Name ?? "当前成员地图"
+            : $"所选的 {ids.Count} 个成员";
         var input = FavoritesDialogs.Prompt(this, "设置透明度",
             $"{mapName}\n不透明度（%）    0 完全透明，100 完全不透明", OpacityText(member.Opacity));
         if (input is null || !TryReadOpacity(input, out var percentage)) return;
         var change = member with { Opacity = percentage / 100 };
-        if (SaveMember(change, preserveEditor: true)) opacity.Text = OpacityText(change.Opacity);
+        if (SaveMembers(value => value with { Opacity = change.Opacity }, ids, preserveEditor: true))
+            shownMemberValues.Opacity = opacity.Text = OpacityText(change.Opacity);
     }
 
     private void ApplyMember()
     {
         if (SelectedMember() is not { } member || !TryReadOpacity(opacity.Text, out var percentage)) return;
-        var change=member with { Enabled=enabled.IsChecked==true,Opacity=percentage/100,Role=(UnifiedMapRole)Math.Max(0,role.SelectedIndex),
-            ThemeId = themes.IsEnabled ? (themes.SelectedItem as ThemeChoice)?.Id : member.ThemeId,
-            Mode = themes.IsEnabled ? (modes.SelectedItem as ThemeChoice)?.Id : member.Mode,
-            Categories = categories.IsEnabled
-                ? categories.Text.Split([',', '，'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                : member.Categories };
-        SaveMember(change);
+        var selected = SelectedMemberIds();
+        var newRole = (UnifiedMapRole)Math.Max(0, role.SelectedIndex);
+        var theme = (themes.SelectedItem as ThemeChoice)?.Id;
+        var mode = (modes.SelectedItem as ThemeChoice)?.Id;
+        var filter = categories.Text.Split([',', '，'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        bool ApplyField(bool changed) => selected.Count == 1 || changed;
+        SaveMembers(value =>
+        {
+            var vector = inventory.Files.GetValueOrDefault(value.FileId)?.Vector == true;
+            return value with
+            {
+                Enabled = ApplyField(member.Enabled != (enabled.IsChecked == true)) ? enabled.IsChecked == true : value.Enabled,
+                Opacity = ApplyField(OpacityText(percentage / 100) != shownMemberValues.Opacity) ? percentage / 100 : value.Opacity,
+                Role = ApplyField(member.Role != newRole) ? newRole : value.Role,
+                ThemeId = vector && themes.IsEnabled && ApplyField(theme != member.ThemeId) ? theme : value.ThemeId,
+                Mode = vector && themes.IsEnabled && ApplyField(theme != member.ThemeId || mode != shownMemberValues.Mode) ? mode : value.Mode,
+                Categories = vector && categories.IsEnabled && ApplyField(!filter.SequenceEqual(member.Categories ?? [])) ? filter : value.Categories
+            };
+        }, selected);
     }
 
-    private bool SaveMember(UnifiedMapMember change, bool preserveEditor = false)
+    private bool SaveMembers(Func<UnifiedMapMember, UnifiedMapMember> update, IReadOnlySet<Guid> ids, bool preserveEditor = false)
     {
         if (draft is null || !Replace(draft with
-            { Members = draft.Members.Select(value => value.Id == change.Id ? change : value).ToArray() })) return false;
-        ListMembers(change.Id, preserveEditor);
+            { Members = draft.Members.Select(value => ids.Contains(value.Id) ? update(value) : value).ToArray() })) return false;
+        ListMembers(preserveEditor: preserveEditor, selection: ids);
         return true;
     }
     private bool Persist(Guid id, UnifiedMapCombination? replacement)
+        => Persist(new Dictionary<Guid, UnifiedMapCombination?> { [id] = replacement });
+
+    private bool Persist(IReadOnlyDictionary<Guid, UnifiedMapCombination?> changes)
     {
         try
         {
             var state = app.MapRegistry.Read().State;
             var combinations = state.Combinations.ToList();
-            var index = combinations.FindIndex(item => item.Id == id);
-            if (replacement is null)
+            foreach (var (id, replacement) in changes)
             {
-                if (index >= 0) combinations.RemoveAt(index);
+                var index = combinations.FindIndex(item => item.Id == id);
+                if (replacement is null)
+                {
+                    if (index >= 0) combinations.RemoveAt(index);
+                }
+                else if (index >= 0) combinations[index] = replacement;
+                else combinations.Add(replacement);
             }
-            else if (index >= 0) combinations[index] = replacement;
-            else combinations.Add(replacement);
             app.MapRegistry.Save(state with { Combinations = combinations.ToArray() });
             _ = app.RefreshMapRegistryAsync(settings);
             status.Text = "已自动保存。";

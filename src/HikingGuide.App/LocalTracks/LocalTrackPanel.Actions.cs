@@ -362,7 +362,16 @@ internal sealed partial class LocalTrackPanel
             if (result.IsSuccess) sources.Add((row.Name, result));
             else errors.AddRange(result.Errors.Select(error => error.Message));
         }
-        await LocalTrackOperations.PromptImageExportAsync(sources, _ => rows[0].Folder);
+        await LocalTrackOperations.PromptImageExportAsync(sources, _ => rows[0].Folder, token: token);
+        var grid = _previewList;
+        if (grid is not null)
+        {
+            var preview = Selection(grid).Select(row => File.Exists(row.Path)
+                ? row : row with { Path = Path.ChangeExtension(row.Path, ".kmz") })
+                .Where(row => File.Exists(row.Path)).ToArray();
+            await PreviewAsync(preview, grid, fit: false);
+        }
+        QueueScan();
         ShowBatch($"读取了 {sources.Count} 个轨迹文件的标注。", errors);
     });
 

@@ -273,7 +273,7 @@ internal sealed partial class LocalTrackPanel
         menu.Items.Add(item);
     }
 
-    private async Task PreviewAsync(TrackIndexRow[] rows, DataGrid? source = null)
+    private async Task PreviewAsync(TrackIndexRow[] rows, DataGrid? source = null, bool fit = true)
     {
         _preview?.Cancel();
         if (rows.Length == 0) { await ClearPreviewAsync(); return; }
@@ -297,7 +297,7 @@ internal sealed partial class LocalTrackPanel
                 return results;
             }, token);
             token.ThrowIfCancellationRequested();
-            await _main.Map.SetLocalTrackPreviewAsync(tracks, true);
+            await _main.Map.SetLocalTrackPreviewAsync(tracks, fit);
             if (_job is null) SetStatus(tracks.Count == 0 ? "所选文件无法预览。" :
                 $"已选择 {rows.Length} 个文件 · 地图预览 {tracks.Count} 个文件");
         }

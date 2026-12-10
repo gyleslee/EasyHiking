@@ -28,18 +28,53 @@ public partial class App
             using var baseBitmap=new SkiaSharp.SKBitmap(256,256);using(var baseCanvas=new SkiaSharp.SKCanvas(baseBitmap))baseCanvas.Clear(new SkiaSharp.SKColor(229,234,217));using var baseImage=SkiaSharp.SKImage.FromBitmap(baseBitmap);using var basePng=baseImage.Encode(SkiaSharp.SKEncodedImageFormat.Png,90);var baseBytes=basePng.ToArray();
             var bridge=FavoritesPanel.Descendants<MapView>(owner).First().BridgeForAutomation!;bridge.TileFetchForTest=(_,_)=>Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(baseBytes)});
             GlobalSettingsService.Current.MapSources=[new(){Name="隔离测试底图",UrlTemplate="https://marker.invalid/{z}/{x}/{y}.png"}];GlobalSettingsService.Current.MapLayerStack=new(){BaseSourceId=GlobalSettingsService.Current.MapSources[0].Id};GlobalSettingsService.Current.OfflineTerrain=GlobalSettingsService.Current.OfflineTerrain with{ContoursVisible=false,HillshadeVisible=false};GlobalSettingsService.Current.OsmRoads.Enabled=false;GlobalSettingsService.Current.Terrain3D=new(){Enabled=false};
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MARKER_TEST_TRACK") is { Length: > 0 } trackPath)
+            {
+                main.MarkerDownloaderForAutomation = null;
+                var projectPath = Path.Combine(folder, "真实轨迹验收.hikeproj");
+                await new ProjectFileService().SaveAsync(new HikingProject { Name = "真实轨迹验收" }, projectPath, false);
+                await main.OpenForAutomationAsync(projectPath);
+                await main.ImportLibraryTracksAsync([trackPath], null, default);
+                await main.WaitForMapRefreshForAutomationAsync();
+                await main.Map.ApplyGlobalMapLayersAsync(true);
+                var imported = main.MapContextProject!;
+                var pictureOwners = imported.ExternalMediaReferences.Select(item => item.OwnerId).ToHashSet();
+                var marker = imported.Waypoints.First(item => pictureOwners.Contains(item.Id));
+                var center = JsonSerializer.Serialize(new[] { marker.Longitude, marker.Latitude });
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                await JS($"window.hikingGuide3DTest.at({center},15.5);true");
+                await Wait(async () =>
+                    (await JS("window.hikingGuideMarkerDisplayTest.inspect().renderedThumbnails")).GetInt32() > 0,
+                    "真实轨迹未显示网络缩略图");
+                diagnostics.Add(new { ProjectPictureMarkers = pictureOwners.Count, FirstVisibleMs = watch.ElapsedMilliseconds });
+                checks["真实轨迹首张网络缩略图已渲染"] = true;
+                await Task.Delay(1500);
+                var state = await JS("window.hikingGuideMarkerDisplayTest.inspect()");
+                diagnostics.Add(new { Rendered = state.GetProperty("renderedThumbnails").GetInt32(),
+                    Decoded = state.GetProperty("images").GetInt32() });
+                await main.Map.CapturePreviewAsync(Path.Combine(folder, "真实轨迹缩略图.png"));
+                var json = JsonSerializer.Serialize(new { Passed = true, Checks = checks, Diagnostics = diagnostics },
+                    new JsonSerializerOptions { WriteIndented = true });
+                await File.WriteAllTextAsync(output, json);
+                owner.ApproveAutomationClose();
+                return true;
+            }
             var project=new HikingProject{Name="标注显示隔离测试"};var local=new Waypoint{Name="船底顶摄影点长名称",Latitude=24.4816,Longitude=113.2613};var remote=new Waypoint{Name="网络图片测试标注",Latitude=24.483,Longitude=113.264};var empty=new Waypoint{Name="",Latitude=24.480,Longitude=113.259};project.Waypoints.Add(local);project.Waypoints.Add(remote);project.Waypoints.Add(empty);
             var albumTrack=new Track{Name="图片浏览轨迹",Segments=[new(){Points=[new(){Latitude=24.480,Longitude=113.259},new(){Latitude=24.485,Longitude=113.267}]}]};albumTrack.RecalculateDistances();project.AddTrack(albumTrack,false);local.AssociatedTrackId=remote.AssociatedTrackId=empty.AssociatedTrackId=albumTrack.Id;
             var otherTrack=new Track{Name="其他轨迹",Segments=[new(){Points=[new(){Latitude=24.480,Longitude=113.258},new(){Latitude=24.486,Longitude=113.268}]}]};otherTrack.RecalculateDistances();project.AddTrack(otherTrack,false);
             var nextPhoto=new Waypoint{Name="后方摄影点",Latitude=24.484,Longitude=113.266,AssociatedTrackId=albumTrack.Id};var foreignPhoto=new Waypoint{Name="其他轨迹图片",Latitude=24.4825,Longitude=113.263,AssociatedTrackId=otherTrack.Id};project.Waypoints.Add(nextPhoto);project.Waypoints.Add(foreignPhoto);
 
             var blob=new MediaBlob{Sha256=Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant(),MimeType="image/png",FileExtension=".png",ByteLength=bytes.Length,Width=320,Height=220,PendingBytes=bytes};blob.StoredPath=$"media/originals/{blob.Id:D}.png";project.MediaBlobs.Add(blob);project.MediaAttachments.Add(new(){OwnerId=local.Id,OwnerType=MediaOwnerType.Waypoint,MediaBlobId=blob.Id,OriginalFileName="本地风景.png"});foreach(var ownerId in new[]{nextPhoto.Id,foreignPhoto.Id})project.MediaAttachments.Add(new(){OwnerId=ownerId,OwnerType=MediaOwnerType.Waypoint,MediaBlobId=blob.Id,OriginalFileName="图片.png"});project.ExternalMediaReferences.Add(new(){OwnerId=remote.Id,OwnerType=MediaOwnerType.Waypoint,Url="https://example.com/hiking-marker.png"});project.ExternalMediaReferences.Add(new(){OwnerId=remote.Id,OwnerType=MediaOwnerType.Waypoint,Url="https://example.com/hiking-marker-second.png",DisplayOrder=1});
+            var outside = new Waypoint { Name = "视野外图片", Latitude = 25.1, Longitude = 114.1, AssociatedTrackId = otherTrack.Id };
+            project.Waypoints.Add(outside);
+            project.ExternalMediaReferences.Add(new() { OwnerId = outside.Id, Url = "https://example.com/offscreen.png" });
+            project.ExternalMediaReferences.Add(new() { OwnerId = local.Id, Url = "https://example.com/local-alternative.png" });
             var markerBaseline=JsonSerializer.Serialize(new{project.Waypoints,project.GuideNodes,project.MediaAttachments,project.ExternalMediaReferences,project.MediaBlobs});
             var path=Path.Combine(folder,"markers.hikeproj");await new ProjectFileService().SaveAsync(project,path,false);await main.OpenForAutomationAsync(path);await main.WaitForMapRefreshForAutomationAsync();await main.Map.ApplyGlobalMapLayersAsync(true);await main.Map.UpdateFavoritesAsync([],false);
             await JS("window.hikingGuide3DTest.at([113.2613,24.4816],16);true");
-            await Wait(async()=>{var state=await JS("window.hikingGuideMarkerDisplayTest.inspect()");await File.WriteAllTextAsync(Path.Combine(folder,"marker-progress.json"),state.GetRawText());return state.GetProperty("images").GetInt32()>=2;},"导入后缩略图没有自动显示");await Task.Delay(800);
+            await Wait(async()=>{var state=await JS("window.hikingGuideMarkerDisplayTest.inspect()");await File.WriteAllTextAsync(Path.Combine(folder,"marker-progress.json"),state.GetRawText());return state.GetProperty("images").GetInt32()>=2 && state.GetProperty("urls").GetInt32()>=4;},"导入后缩略图没有自动显示");await Task.Delay(800);
             var s=await JS("window.hikingGuideMarkerDisplayTest.inspect()");diagnostics.Add(s);
-            checks["网络缩略图自动下载"]=handler.Count>0;checks["预取不把原图加入项目"]=main.MapContextProject!.MediaAttachments.Count==3;
+            checks["网络缩略图自动下载"]=handler.Count>0;checks["视野外和有本地图片的网络链接不请求"]=handler.Count==1;checks["预取不把原图加入项目"]=main.MapContextProject!.MediaAttachments.Count==3;
             var current=main.MapContextProject!;checks["预取保留标注及图片数据"]=markerBaseline==JsonSerializer.Serialize(new{current.Waypoints,current.GuideNodes,current.MediaAttachments,current.ExternalMediaReferences,current.MediaBlobs});
             checks["五字截断及无名称回退"]=s.GetProperty("features").EnumerateArray().Any(f=>f.GetProperty("properties").GetProperty("shortLabel").GetString()=="船底顶摄影…")&&s.GetProperty("features").EnumerateArray().Any(f=>f.GetProperty("properties").GetProperty("shortLabel").GetString()=="");
             checks["有缩略图可见"]=s.GetProperty("renderedThumbnails").GetInt32()>0;
@@ -76,6 +111,6 @@ public partial class App
             main.MarkerDownloaderForAutomation=null;
         }
         catch(Exception e){error=e.ToString();}
-        var passed=error is null&&checks.Values.All(v=>v);await File.WriteAllTextAsync(output,JsonSerializer.Serialize(new{Passed=passed,Checks=checks,Diagnostics=diagnostics,Error=error},new JsonSerializerOptions{WriteIndented=true}));return passed;
+        var passed=error is null&&checks.Values.All(v=>v);await File.WriteAllTextAsync(output,JsonSerializer.Serialize(new{Passed=passed,Checks=checks,Diagnostics=diagnostics,Error=error},new JsonSerializerOptions{WriteIndented=true}));owner.ApproveAutomationClose();return passed;
     }
 }

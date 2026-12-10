@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using HikingGuide.Core.Models;
+using HikingGuide.Application.Media;
 using HikingGuide.Infrastructure.Media;
 using HikingGuide.Infrastructure.Projects;
 
@@ -18,20 +19,30 @@ public sealed class ProjectThumbnailService(ApplicationDataPaths paths, Thumbnai
     private readonly ThumbnailProfile _profile = profile ?? new ThumbnailProfile();
     private readonly ProjectMediaContentService _content = new();
 
-    public async Task<byte[]> GetInternalThumbnailAsync(HikingProject project, MediaBlob blob,
-        CancellationToken cancellationToken = default)
+    public Task<byte[]> GetInternalThumbnailAsync(HikingProject project, MediaBlob blob,
+        CancellationToken cancellationToken = default) =>
+        ReadOrCreateAsync(project.Id.ToString("D"), blob.Id.ToString("D"),
+            token => _content.ReadOriginalAsync(blob, token), cancellationToken);
+
+    internal Task<byte[]> GetDownloadedThumbnailAsync(ExternalMediaDownloadResult download,
+        CancellationToken token) =>
+        ReadOrCreateAsync("downloads", download.Sha256,
+            ct => File.ReadAllBytesAsync(download.CachePath, ct), token);
+
+    private async Task<byte[]> ReadOrCreateAsync(string cacheGroup, string cacheKey,
+        Func<CancellationToken, Task<byte[]>> load, CancellationToken cancellationToken)
     {
-        var directory = Path.Combine(paths.RootDirectory, "MediaCache", project.Id.ToString("D"));
-        var path = Path.Combine(directory, blob.Id.ToString("D") + ".png");
+        var directory = Path.Combine(paths.RootDirectory, "MediaCache", cacheGroup);
+        var path = Path.Combine(directory, cacheKey + ".png");
         if (File.Exists(path)) return await File.ReadAllBytesAsync(path, cancellationToken);
-        var original = await Task.Run(() => _content.ReadOriginalAsync(blob, cancellationToken), cancellationToken);
-        var bytes = await Task.Run(() => Generate(original), cancellationToken);
+        var bytes = await Task.Run(async () => Generate(await load(cancellationToken)), cancellationToken);
         Directory.CreateDirectory(directory);
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await File.WriteAllBytesAsync(temp, bytes, cancellationToken);
-            if (!File.Exists(path)) File.Move(temp, path);
+            try { File.Move(temp, path); }
+            catch (IOException) when (File.Exists(path)) { }
             return bytes;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -39,6 +50,9 @@ public sealed class ProjectThumbnailService(ApplicationDataPaths paths, Thumbnai
 
     public Task<byte[]> GetExternalThumbnailAsync(string cachePath, CancellationToken cancellationToken = default) =>
         Task.Run(async () => Generate(await File.ReadAllBytesAsync(cachePath, cancellationToken)), cancellationToken);
+
+    internal Task<byte[]> GetThumbnailAsync(byte[] bytes, CancellationToken token) =>
+        Task.Run(() => Generate(bytes), token);
 
     private byte[] Generate(byte[] original)
     {

@@ -132,30 +132,43 @@ internal static class LocalTrackOperations
 
     internal static async Task PromptImageExportAsync(IEnumerable<(string Name, TrackImportResult Result)> sources,
         Func<(string Name, TrackImportResult Result), string?>? defaultDirectory = null,
-        string? automationDirectory = null, Func<Window, Task>? capture = null)
+        string? automationDirectory = null, Func<Window, Task>? capture = null,
+        CancellationToken token = default, bool automationReplace = false)
     {
         var owner = System.Windows.Application.Current.MainWindow;
         var list = sources.ToArray();
         if (list.Length == 0) return;
+        var replace = automationDirectory is not null && automationReplace;
+        if (automationDirectory is null)
+        {
+            var choice = MessageBox.Show(owner,
+                "是否将选中的轨迹替换为内嵌标注图片的 KMZ？\n是：在原位置生成 KMZ，校验后将原文件移到回收站。\n否：将图片保存到选定的文件夹，并与原轨迹关联。",
+                "下载标注图片", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.No);
+            if (choice == MessageBoxResult.Cancel) return;
+            replace = choice == MessageBoxResult.Yes;
+        }
         var preference = Path.Combine(new ApplicationDataPaths().RootDirectory, "LocalTrackLibrary", "image-directory.txt");
         try { if (_lastImageDirectory is null && File.Exists(preference)) _lastImageDirectory = File.ReadAllText(preference); }
         catch (IOException) { }
         var suggestedDirectory = _lastImageDirectory ?? defaultDirectory?.Invoke(list[0]);
         var picker = new OpenFolderDialog { Title = "选择标注图片保存目录" };
         if (suggestedDirectory is not null && Directory.Exists(suggestedDirectory)) picker.InitialDirectory = suggestedDirectory;
-        if (automationDirectory is null && picker.ShowDialog(owner) != true) return;
+        if (!replace && automationDirectory is null && picker.ShowDialog(owner) != true) return;
         var outputRoot = automationDirectory ?? picker.FolderName;
-        _lastImageDirectory = outputRoot;
-        try
+        if (!replace)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(preference)!);
-            File.WriteAllText(preference, outputRoot);
+            _lastImageDirectory = outputRoot;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(preference)!);
+                File.WriteAllText(preference, outputRoot);
+            }
+            catch (IOException) { }
         }
-        catch (IOException) { }
-        var includeLocal = list.Any(item => item.Result.LocalImageReferences.Count > 0) && (automationDirectory is not null ||
+        var includeLocal = !replace && list.Any(item => item.Result.LocalImageReferences.Count > 0) && (automationDirectory is not null ||
             MessageBox.Show(owner, "同时复制轨迹所在目录下引用的本地图片？", "本地图片", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
-        using var cancel = new CancellationTokenSource();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
         var status = new TextBlock { Text = "正在处理标注图片…", Margin = new Thickness(12) };
         var stop = new Button { Content = "取消", Margin = new Thickness(12), HorizontalAlignment = HorizontalAlignment.Right };
         var content = new StackPanel();
@@ -168,6 +181,7 @@ internal static class LocalTrackOperations
         window.Show();
         var successes = 0;
         var skipped = 0;
+        var replaced = 0;
         var failures = new List<string>();
         try
         {
@@ -176,8 +190,33 @@ internal static class LocalTrackOperations
             var media = new ProjectMediaContentService();
             foreach (var (name, result) in list)
             {
+                cancel.Token.ThrowIfCancellationRequested();
+                if (replace)
+                {
+                    try
+                    {
+                        var source = new FileInfo(result.SourceFile ?? throw new IOException("缺少原轨迹路径。"));
+                        var length = source.Length;
+                        var modified = source.LastWriteTimeUtc;
+                        var downloaded = new Dictionary<string, string>(StringComparer.Ordinal);
+                        var embedded = result.MediaAttachments.Select(item => (item.OwnerId, item.SourceReference)).ToHashSet();
+                        foreach (var url in result.ExternalMediaReferences
+                            .Where(item => !embedded.Contains((item.OwnerId, item.Url))).Select(item => item.Url).Distinct())
+                        {
+                            cancel.Token.ThrowIfCancellationRequested();
+                            status.Text = $"正在下载并嵌入：{name}（已完成 {replaced}/{list.Length} 个）";
+                            downloaded[url] = LocalTrackPhotos.ResolveDownload(url) ??
+                                (await downloader.DownloadAsync(url, cancellationToken: cancel.Token)).CachePath;
+                        }
+                        await LocalTrackPhotos.ReplaceWithKmzAsync(result, length, modified, cancel.Token, downloaded);
+                        replaced++;
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    { failures.Add($"{name}：{error.Message}"); }
+                    continue;
+                }
                 var folder = Path.Combine(outputRoot, SafeName(name) + "_标注图片");
-                var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var saved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var items = result.ExternalMediaReferences.Select(item => (item.Url, Blob: (Core.Models.MediaBlob?)null, Local: false))
                     .DistinctBy(item => item.Url)
                     .Concat(result.MediaAttachments.Select(item => ("", Blob: result.MediaBlobs.FirstOrDefault(blob => blob.Id == item.MediaBlobId), Local: false)))
@@ -218,12 +257,18 @@ internal static class LocalTrackOperations
                         {
                             if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
                             { skipped++; continue; }
+                            if (LocalTrackPhotos.ResolveDownload(url) is not null) { skipped++; continue; }
                             var response = await downloader.DownloadAsync(url, cancellationToken: cancel.Token);
                             bytes = await File.ReadAllBytesAsync(response.CachePath, cancel.Token);
                             extension = response.Extension;
                             hash = response.Sha256;
                         }
-                        if (!unique.Add(hash)) { skipped++; continue; }
+                        if (saved.TryGetValue(hash, out var existing))
+                        {
+                            if (blob is null && !local) await LocalTrackPhotos.BindDownloadAsync(url, existing, cancel.Token);
+                            skipped++;
+                            continue;
+                        }
                         extension = extension.TrimStart('.').ToLowerInvariant() switch
                         {
                             "png" => ".png", "webp" => ".webp", "gif" => ".gif", "bmp" => ".bmp", _ => ".jpg"
@@ -239,6 +284,8 @@ internal static class LocalTrackOperations
                             File.Move(temp, path);
                         }
                         finally { File.Delete(temp); }
+                        saved.Add(hash, path);
+                        if (blob is null && !local) await LocalTrackPhotos.BindDownloadAsync(url, path, cancel.Token);
                         successes++;
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
@@ -249,7 +296,9 @@ internal static class LocalTrackOperations
         catch (OperationCanceledException) { }
         finally { if (!closed) window.Close(); }
         if (automationDirectory is null)
-            MessageBox.Show(owner, $"已保存 {successes} 张，跳过 {skipped} 张，失败 {failures.Count} 张。" +
+            MessageBox.Show(owner, (replace
+                ? $"已替换 {replaced} 个轨迹文件，未完成 {list.Length - replaced} 个。"
+                : $"已保存 {successes} 张，跳过 {skipped} 张，失败 {failures.Count} 张。") +
                 (failures.Count == 0 ? "" : "\n" + string.Join("\n", failures.Take(30))), "标注图片结果");
         else if (failures.Count > 0) throw new IOException(string.Join("\n", failures));
     }

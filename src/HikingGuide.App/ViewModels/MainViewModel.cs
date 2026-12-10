@@ -3215,14 +3215,28 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
     private void OpenSelectedMedia()=>_=OpenMarkerImageViewerAsync();
 
     private async Task SaveExternalToProjectAsync(HikingProject project,
-        ExternalMediaReference reference, ExternalMediaDownloadResult downloaded)
+        ExternalMediaReference reference, ExternalMediaDownloadResult downloaded, CancellationToken token = default,
+        bool allowInactive = false)
     {
-        var prepared = await Task.Run(() => _projectMedia.PrepareSaveExternalAsync(project, reference, downloaded));
-        if (!ReferenceEquals(CurrentProject, project) || !project.ExternalMediaReferences.Contains(reference))
-            throw new InvalidOperationException("项目已切换，图片没有保存到其它项目。");
+        var prepared = await Task.Run(() => _projectMedia.PrepareSaveExternalAsync(project, reference, downloaded, token), token);
+        token.ThrowIfCancellationRequested();
+        var history = _history;
+        if (!ReferenceEquals(CurrentProject, project))
+        {
+            var context = allowInactive
+                ? _projects.OpenProjects.FirstOrDefault(item => ReferenceEquals(item.Project, project)) : null;
+            if (context is null) throw new InvalidOperationException("原项目当前不可用。");
+            if (!_histories.TryGetValue(context.ContextId, out history))
+            {
+                history = new ProjectEditHistory { Project = project };
+                _histories.Add(context.ContextId, history);
+            }
+        }
+        if (!project.ExternalMediaReferences.Contains(reference))
+            throw new InvalidOperationException("项目中对应的图片引用已移除。");
         if (project.MediaAttachments.Any(item => item.OwnerId == reference.OwnerId &&
             item.SourceKind == MediaSourceKind.ExternalUrl && item.SourceReference == reference.Url)) return;
-        _history.Execute("保存网络图片到项目", () => project.ExecuteAtomicUpdate(p =>
+        history.Execute("保存网络图片到项目", () => project.ExecuteAtomicUpdate(p =>
         {
             if (prepared.NewBlob is not null) p.MediaBlobs.Add(prepared.NewBlob);
             p.MediaAttachments.Add(prepared.Attachment);

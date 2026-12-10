@@ -8,7 +8,7 @@ public sealed class ProjectImportBatch(ITrackFileService trackFiles)
 {
     public async Task<TrackImportResult> ReadAsync(IReadOnlyList<string> paths, HikingProject project,
         IProgress<TrackOperationProgress>? progress = null, CancellationToken cancellationToken = default,
-        TrackFileFormat? expectedFormat = null)
+        TrackFileFormat? expectedFormat = null, Func<TrackImportResult, CancellationToken, Task>? prepareFile = null)
     {
         if (paths.Count == 0) throw new ArgumentException("请选择至少一个轨迹文件。", nameof(paths));
         var merged = new TrackImportResult { SourceFormat = TrackFileFormat.Unknown };
@@ -24,6 +24,7 @@ public sealed class ProjectImportBatch(ITrackFileService trackFiles)
                     merged.Errors.Add(new ImportError(error.Code, $"{Path.GetFileName(path)}：{error.Message}"));
                 continue;
             }
+            if (prepareFile is not null) await prepareFile(part, cancellationToken).ConfigureAwait(false);
             foreach (var waypoint in part.Waypoints.Where(item => item.AssociatedTrackId is null &&
                          item.OriginalAttributes.ContainsKey("hg:relatedTrackKey")))
             {

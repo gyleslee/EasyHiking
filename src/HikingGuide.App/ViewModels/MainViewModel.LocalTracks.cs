@@ -46,7 +46,8 @@ public sealed partial class MainViewModel
                     if (choice == MessageBoxResult.Cancel) break;
                     if (choice == MessageBoxResult.No) { errors.Add($"{Path.GetFileName(path)}：已跳过重复导入。"); continue; }
                 }
-                var result = await Task.Run(() => import.ReadAsync([path], project, cancellationToken: token), token);
+                var result = await Task.Run(() => import.ReadAsync([path], project, cancellationToken: token,
+                    prepareFile: (file, ct) => LocalTrackPhotos.AttachToImportAsync(file, ct, errors)), token);
                 if (!result.IsSuccess)
                 {
                     errors.AddRange(result.Errors.Select(error => error.Message));
@@ -102,29 +103,69 @@ public sealed partial class MainViewModel
     private sealed class TrackLibraryImageCommand(MainViewModel owner) : ICommand
     {
         public event EventHandler? CanExecuteChanged { add { } remove { } }
-        public bool CanExecute(object? parameter) => parameter is Track;
+        public bool CanExecute(object? parameter) => parameter is Track && !owner.IsBusy;
         public async void Execute(object? parameter)
         {
-            if (parameter is not Track track) return;
-            var project = owner._projects.OpenProjects.Select(context => context.Project)
-                .FirstOrDefault(item => item.Tracks.Contains(track));
-            if (project is null) return;
+            if (parameter is not Track track || !CanExecute(track) ||
+                owner._projects.OpenProjects.FirstOrDefault(item => item.Project.Tracks.Contains(track))?.Project
+                    is not { } project) return;
             Track[] selected = owner._selectedProjectItems.Contains(track)
                 ? project.Tracks.Where(owner._selectedProjectItems.Contains).ToArray() : [track];
-            var sources = selected.Select(item =>
+            await owner.RunTrackOperationAsync("正在下载标注图片…", async (progress, token) =>
             {
-                var owners = project.Waypoints.Where(point => point.AssociatedTrackId == item.Id).Select(point => point.Id)
-                    .Concat(project.GuideNodes.Where(node => node.TrackId == item.Id).Select(node => node.Id)).ToHashSet();
-                var source = new TrackImportResult { SourceFile = item.SourceFile };
-                source.ExternalMediaReferences.AddRange(project.ExternalMediaReferences.Where(reference => owners.Contains(reference.OwnerId)));
-                source.MediaAttachments.AddRange(project.MediaAttachments.Where(reference => owners.Contains(reference.OwnerId)));
-                source.MediaBlobs.AddRange(project.MediaBlobs);
-                return (item.Name ?? "轨迹", source);
-            }).ToArray();
-            var projectPath = owner._projects.OpenProjects.FirstOrDefault(context => ReferenceEquals(context.Project, project))?.FilePath;
-            try { await LocalTrackOperations.PromptImageExportAsync(sources, _ => Path.GetDirectoryName(projectPath)); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
-            { owner._dialogs.ShowError("下载标注图片失败", ex.Message); }
+                owner.StatusText = await owner.DownloadProjectTrackPhotosAsync(project, selected, token, progress);
+                MessageBox.Show(System.Windows.Application.Current.MainWindow, owner.StatusText, "下载标注图片");
+            });
         }
+    }
+
+    internal async Task<string> DownloadProjectTrackPhotosAsync(HikingProject project, IReadOnlyList<Track> tracks,
+        CancellationToken token, IProgress<TrackOperationProgress>? progress = null)
+    {
+        var ids = tracks.Select(track => track.Id).ToHashSet();
+        var owners = project.Waypoints.Where(point => point.AssociatedTrackId is Guid id && ids.Contains(id))
+            .Select(point => point.Id).Concat(project.GuideNodes.Where(node =>
+                node.TrackId is Guid trackId && ids.Contains(trackId) ||
+                node.SourceTrackId is Guid sourceId && ids.Contains(sourceId))
+                .Select(node => node.Id)).ToHashSet();
+        var already = project.MediaAttachments.Where(item => item.SourceKind == MediaSourceKind.ExternalUrl)
+            .Select(item => (item.OwnerId, item.SourceReference)).ToHashSet();
+        var references = project.ExternalMediaReferences.Where(item => owners.Contains(item.OwnerId))
+            .DistinctBy(item => (item.OwnerId, item.Url)).ToArray();
+        var pending = references.Where(item => !already.Contains((item.OwnerId, item.Url))).ToArray();
+        var done = 0;
+        var errors = new List<string>();
+        try
+        {
+            foreach (var reference in pending)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!_projects.OpenProjects.Any(item => ReferenceEquals(item.Project, project))) break;
+                progress?.Report(new($"正在处理标注图片 {done + errors.Count + 1}/{pending.Length}…"));
+                try
+                {
+                    var result = await (MarkerDownloaderForAutomation ?? _externalMediaDownloader)
+                        .DownloadAsync(reference.Url, cancellationToken: token);
+                    token.ThrowIfCancellationRequested();
+                    await SaveExternalToProjectAsync(project, reference, result, token, allowInactive: true);
+                    done++;
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    errors.Add($"{reference.DisplayName ?? "标注图片"}：{error.Message}");
+                }
+            }
+        }
+        finally
+        {
+            if (done > 0)
+            {
+                QueueGuideAutoSave(project);
+                RefreshProjectView(refreshMap: false);
+                if (ReferenceEquals(CurrentProject, project)) await Map.RefreshVisibilityAsync();
+            }
+        }
+        return $"已存入项目 {done} 张，已有 {references.Length - pending.Length} 张，失败 {errors.Count} 张。" +
+            (errors.Count == 0 ? "" : "\n" + string.Join("\n", errors.Take(15)));
     }
 }

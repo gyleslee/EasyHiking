@@ -128,6 +128,15 @@ internal sealed partial class LocalTrackPanel
         finally { menu.IsOpen = false; }
     }
 
+    internal void SelectSingleAutomationTrack(string root, TrackIndexSnapshot snapshot)
+    {
+        _state.Roots = [root];
+        _state.Left = _state.Right = root;
+        _snapshot = snapshot;
+        UpdateFolders();
+        _a.SelectedItem = _a.Items.OfType<TrackIndexRow>().Single(row => row.Stats?.Points > 1);
+    }
+
     internal Task PreviewAutomationTrackAsync(TrackIndexSnapshot snapshot) =>
         PreviewAsync([snapshot.Files.First(row => row.Stats?.Points > 1)]);
 

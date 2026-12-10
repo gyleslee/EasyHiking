@@ -1,45 +1,105 @@
 ﻿using System.IO;
 using HikingGuide.Application.Maps;
 using HikingGuide.App.Services;
+using HikingGuide.App.LocalTracks;
 using HikingGuide.Core.Models;
 namespace HikingGuide.App.ViewModels;
 public sealed partial class MainViewModel
 {
     internal HikingGuide.Application.Media.IExternalMediaDownloadService? MarkerDownloaderForAutomation {get;set;}
     internal void OpenMarkerMediaForAutomation()=>_=OpenMarkerImageViewerAsync();
-    private readonly SemaphoreSlim _markerThumbnailGate=new(2,2);
-    private CancellationTokenSource _markerThumbnailLifetime=new();
+    private readonly SemaphoreSlim _localMarkerThumbnails = new(3,3);
+    private readonly SemaphoreSlim _networkMarkerThumbnails = new(4,4);
+    private CancellationTokenSource _markerThumbnailLifetime = new();
     private Guid? _markerThumbnailProject;
-    private readonly Dictionary<string,byte[]> _markerThumbnailBytes=[];
+    private long _markerThumbnailRevision;
+    private readonly Dictionary<string,byte[]> _markerThumbnailBytes = [];
     private async Task PrepareMarkerThumbnailAsync(MapEventMessage request)
     {
-        var project=CurrentProject;var id=request.WaypointId??request.GuideNodeId;
-        if(project is null||project.Id!=request.ProjectId||id is null)return;
-        if(_markerThumbnailProject!=project.Id||_markerThumbnailLifetime.IsCancellationRequested){_markerThumbnailLifetime.Cancel();_markerThumbnailLifetime.Dispose();_markerThumbnailLifetime=new();_markerThumbnailProject=project.Id;_markerThumbnailBytes.Clear();}
-        var token=_markerThumbnailLifetime.Token;
+        var project = CurrentProject;
+        var id = request.WaypointId ?? request.GuideNodeId;
+        if (project is null || project.Id != request.ProjectId || id is null) return;
+        if (_markerThumbnailProject != project.Id) _markerThumbnailBytes.Clear();
+        if (_markerThumbnailProject != project.Id || _markerThumbnailRevision != request.Revision ||
+            _markerThumbnailLifetime.IsCancellationRequested)
+        {
+            _markerThumbnailLifetime.Cancel();
+            _markerThumbnailLifetime.Dispose();
+            _markerThumbnailLifetime = new();
+            _markerThumbnailProject = project.Id;
+            _markerThumbnailRevision = request.Revision;
+        }
+
+        var token = _markerThumbnailLifetime.Token;
+        var blobs = project.MediaAttachments.Where(a => a.OwnerId == id).OrderBy(a => a.DisplayOrder)
+            .Select(a => project.MediaBlobs.FirstOrDefault(b => b.Id == a.MediaBlobId)).OfType<MediaBlob>().ToArray();
+        var references = project.ExternalMediaReferences.Where(a => a.OwnerId == id).OrderBy(a => a.DisplayOrder)
+            .Select(a => a.Url).Distinct().ToArray();
         try
         {
-            await _markerThumbnailGate.WaitAsync(token);
-            try
+            var linkedPath = references.Length == 0 ? null :
+                await Task.Run(() => references.Select(LocalTrackPhotos.ResolveDownload).FirstOrDefault(path => path is not null), token);
+            var key = $"{project.Id}/{id}/{blobs.FirstOrDefault()?.Id}/{linkedPath}/{references.FirstOrDefault()}";
+            if (!_markerThumbnailBytes.TryGetValue(key, out var bytes))
             {
-                if(!ReferenceEquals(CurrentProject,project))return;
-                var attachment=project.MediaAttachments.Where(a=>a.OwnerId==id).OrderBy(a=>a.DisplayOrder).FirstOrDefault();
-                var reference=project.ExternalMediaReferences.Where(a=>a.OwnerId==id).OrderBy(a=>a.DisplayOrder).FirstOrDefault();
-                var key=$"{project.Id}/{id}/{attachment?.MediaBlobId}/{reference?.Url}";
-                if(!_markerThumbnailBytes.TryGetValue(key,out var bytes))
+                bytes = await ReadLocalMarkerThumbnailAsync(project, blobs, linkedPath, token);
+                if (bytes is null && references.FirstOrDefault() is { } url)
                 {
-                    if(attachment is not null){var blob=project.MediaBlobs.First(b=>b.Id==attachment.MediaBlobId);bytes=await _thumbnails.GetInternalThumbnailAsync(project,blob,token);}
-                    else if(reference is not null){var cached=await Task.Run(()=>(MarkerDownloaderForAutomation??_externalMediaDownloader).DownloadAsync(reference.Url,cancellationToken:token),token);bytes=await _thumbnails.GetExternalThumbnailAsync(cached.CachePath,token);}
-                    if(bytes is null)return;
-                    if(_markerThumbnailBytes.Count>=256)_markerThumbnailBytes.Remove(_markerThumbnailBytes.Keys.First());_markerThumbnailBytes[key]=bytes;
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    if (request.RequestId == 0) timeout.CancelAfter(TimeSpan.FromSeconds(9));
+                    await _networkMarkerThumbnails.WaitAsync(timeout.Token);
+                    try
+                    {
+                        var downloader = MarkerDownloaderForAutomation ?? _externalMediaDownloader;
+                        var download = await Task.Run(() => downloader.DownloadAsync(url, cancellationToken: timeout.Token), timeout.Token);
+                        bytes = await _thumbnails.GetDownloadedThumbnailAsync(download, timeout.Token);
+                    }
+                    finally { _networkMarkerThumbnails.Release(); }
                 }
-                if(!token.IsCancellationRequested&&ReferenceEquals(CurrentProject,project))await Map.SetMarkerPopupThumbnailAsync(project.Id,request.Revision,id.Value,bytes);
+                token.ThrowIfCancellationRequested();
+                if (bytes is null)
+                {
+                    await Map.SetMarkerPopupErrorAsync(project.Id, request.Revision, id.Value, "没有可读取的标注图片。");
+                    return;
+                }
+                if (_markerThumbnailBytes.Count >= 256) _markerThumbnailBytes.Remove(_markerThumbnailBytes.Keys.First());
+                _markerThumbnailBytes[key] = bytes;
             }
-            finally{_markerThumbnailGate.Release();}
+            if (!token.IsCancellationRequested && ReferenceEquals(CurrentProject, project))
+                await Map.SetMarkerPopupThumbnailAsync(project.Id, request.Revision, id.Value, bytes);
         }
-        catch(OperationCanceledException){}
-        catch(Exception error){_log.Warning($"标注缩略图暂不可用：{error.GetType().Name}");await Map.SetMarkerPopupErrorAsync(project.Id,request.Revision,id.Value,"缩略图暂不可用，点击下载并查看可重试。");}
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            _log.Warning($"标注缩略图暂不可用：{error.GetType().Name}");
+            await Map.SetMarkerPopupErrorAsync(project.Id, request.Revision, id.Value, "缩略图暂不可用，点击下载并查看可重试。");
+        }
     }
+
+    private async Task<byte[]?> ReadLocalMarkerThumbnailAsync(HikingProject project, MediaBlob[] blobs,
+        string? linkedPath, CancellationToken token)
+    {
+        if (blobs.Length == 0 && linkedPath is null) return null;
+        await _localMarkerThumbnails.WaitAsync(token);
+        try
+        {
+            foreach (var blob in blobs)
+            {
+                try { return await _thumbnails.GetInternalThumbnailAsync(project, blob, token); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+                { _log.Warning($"项目标注缩略图无法读取：{error.GetType().Name}"); }
+            }
+            if (linkedPath is not null)
+            {
+                try { return await _thumbnails.GetExternalThumbnailAsync(linkedPath, token); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+                { _log.Warning($"外置标注缩略图无法读取：{error.GetType().Name}"); }
+            }
+            return null;
+        }
+        finally { _localMarkerThumbnails.Release(); }
+    }
+
     private bool _markerViewerActive;
     private async Task OpenMarkerImageViewerAsync()
     {
@@ -76,6 +136,6 @@ public sealed partial class MainViewModel
         }
         foreach(var reference in project.ExternalMediaReferences.Where(r=>r.OwnerId==marker.Id&&!project.MediaAttachments.Any(a=>a.OwnerId==marker.Id&&a.SourceReference==r.Url)).OrderBy(r=>r.DisplayOrder))
             items.Add(new(reference.DisplayName??"网络图片",async token=>{var result=await Task.Run(()=>(MarkerDownloaderForAutomation??_externalMediaDownloader).DownloadAsync(reference.Url,cancellationToken:token),token);token.ThrowIfCancellationRequested();await SaveExternalToProjectAsync(project,reference,result);saved();return await Task.Run(async()=>FavoriteImageService.Decode(await File.ReadAllBytesAsync(result.CachePath,token)),token);},reference.DisplayOrder));
-        return items.OrderBy(i=>i.DisplayOrder).ToArray();
+        return items;
     }
 }
