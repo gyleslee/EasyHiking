@@ -1,4 +1,6 @@
 using System.IO;
+using System.ComponentModel;
+using System.Text.Json.Serialization;
 using System.Text.Json;
 using HikingGuide.Application.TrackFiles;
 using HikingGuide.Core.Elevation;
@@ -8,8 +10,27 @@ using HikingGuide.Core.Services;
 
 namespace HikingGuide.App.LocalTracks;
 
-internal sealed record TrackIndexRow(string Path, long Bytes, long Stamp, TrackIndexStats? Stats, string? Error)
+internal sealed record TrackIndexRow(string Path, long Bytes, long Stamp, TrackIndexStats? Stats, string? Error) : INotifyPropertyChanged
 {
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private bool _shownOnMap;
+    [JsonIgnore]
+    public bool ShownOnMap
+    {
+        get => _shownOnMap;
+        set
+        {
+            if (value == _shownOnMap) return;
+            _shownOnMap = value;
+            PropertyChanged?.Invoke(this, new(nameof(ShownOnMap)));
+        }
+    }
+
+
+    // WPF indexes selected rows by hash. Visibility and binding subscriptions must not change row identity.
+    public bool Equals(TrackIndexRow? other) => other is not null && LocalTrackIndex.Paths.Equals(Path, other.Path);
+    public override int GetHashCode() => LocalTrackIndex.Paths.GetHashCode(Path);
+
     public string Name => System.IO.Path.GetFileNameWithoutExtension(Path);
     public string Format => System.IO.Path.GetExtension(Path).TrimStart('.').ToUpperInvariant();
     public string Folder => System.IO.Path.GetDirectoryName(Path)!;

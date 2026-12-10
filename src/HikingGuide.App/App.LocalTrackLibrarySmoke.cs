@@ -29,6 +29,15 @@ public partial class App
             var panel = (LocalTrackPanel)tab.Content;
             tabs.SelectedItem = tab;
             await Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.Loaded);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_TRACK_VISIBILITY_ONLY_TEST") == "1")
+            {
+                for (var i = 0; i < 100 && !main.Map.IsReady; i++) await Task.Delay(100);
+                var visibilityWeb = FavoritesPanel.Descendants<WebView2>(window).FirstOrDefault(item => item.CoreWebView2 is not null);
+                if (!main.Map.IsReady || visibilityWeb is null) throw new IOException("地图未就绪。");
+                await panel.CheckTrackVisibilityAutomationAsync(window, visibilityWeb, source, checks);
+                await CaptureT10ClientAsync(window, Path.Combine(report, "轨迹列表与显示列.png"));
+                return checks.Values.OfType<bool>().All(value => value);
+            }
             var index = new LocalTrackIndex(main.LocalTrackFiles, Path.Combine(report, "验收独立缓存.json"));
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var progress = new Progress<string>();
@@ -232,6 +241,7 @@ public partial class App
             { checks["回收站验证受限"] = ex.Message; }
             await panel.CheckAutomationDuplicatesAsync(fresh, report, checks);
             await panel.CaptureAutomationLayoutAsync(report, checks);
+            await panel.CheckTrackVisibilityAutomationAsync(window, web, source, checks);
         }
         catch (Exception ex) { checks["错误"] = ex.ToString(); }
         finally

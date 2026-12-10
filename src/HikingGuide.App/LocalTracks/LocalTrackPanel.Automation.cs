@@ -1,6 +1,11 @@
 using System.IO;
+using System.Text.Json;
+using System.Windows.Interop;
+using Microsoft.Web.WebView2.Wpf;
+using HikingGuide.App.ViewModels;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
 
@@ -29,7 +34,7 @@ internal sealed partial class LocalTrackPanel
                 Math.Abs(pair.First.Width - pair.Second.Width) < .01) &&
             initialColumns.Select(column => (column.Header, column.Width, column.Visible))
                 .SequenceEqual(Columns(_b).OrderBy(column => column.Index).Select(column => (column.Header, column.Width, column.Visible)));
-        checks["两表标题一致"] = _a.Columns.Select(column => column.Header).SequenceEqual(_b.Columns.Select(column => column.Header)) && _a.Columns.Count == 17;
+        checks["两表标题一致"] = _a.Columns.Select(column => column.Header).SequenceEqual(_b.Columns.Select(column => column.Header)) && _a.Columns.Count == Fields.Length + 1;
         checks["数值单元格使用空格分隔单位"] = _a.Columns.OfType<DataGridTextColumn>()
             .Where(column => Fields.Any(field => Equals(field.Header, column.Header) && field.Unit is not null))
             .Count(column => column.Binding is System.Windows.Data.Binding binding &&
@@ -140,6 +145,189 @@ internal sealed partial class LocalTrackPanel
     internal Task PreviewAutomationTrackAsync(TrackIndexSnapshot snapshot) =>
         PreviewAsync([snapshot.Files.First(row => row.Stats?.Points > 1)]);
 
+    internal async Task CheckTrackVisibilityAutomationAsync(MainWindow window, WebView2 web, string root,
+        Dictionary<string, object?> checks)
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(root, "轨迹显示验收")).FullName;
+        for (var i = 1; i <= 3; i++)
+        {
+            var lat = (24.20 + .002 * i).ToString("F3", System.Globalization.CultureInfo.InvariantCulture);
+            await File.WriteAllTextAsync(Path.Combine(folder, $"验收轨迹{i}.gpx"),
+                $"""
+                <gpx version="1.1" xmlns="http://www.topografix.com/GPX/1/1" creator="EasyHiking">
+                  <trk><name>验收轨迹{i}</name><trkseg><trkpt lat="{lat}" lon="113.200"/><trkpt lat="{lat}" lon="113.208"/></trkseg></trk>
+                </gpx>
+                """);
+        }
+        var tabs = (TabControl)window.FindName("BottomTabs");
+        tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(tab => ReferenceEquals(tab.Content, this));
+        var fixture = await Task.Run(() => _index.ScanAsync([folder], new Progress<string>(), default));
+        _snapshot = fixture;
+        _state.Roots = [folder];
+        _state.Left = _state.Right = folder;
+        _leftSearch.Input.Clear(); _rightSearch.Input.Clear();
+        if (window.FindName("WindowPanels") is Grid mainLayout && mainLayout.RowDefinitions.Count > 3)
+            mainLayout.RowDefinitions[3].Height = new GridLength(330);
+        _a.EnableRowVirtualization = _b.EnableRowVirtualization = false;
+        UpdateFolders();
+        window.UpdateLayout();
+        await Dispatcher.InvokeAsync(UpdateLayout, DispatcherPriority.Render);
+        var rows = _a.Items.OfType<TrackIndexRow>().Where(row => row.Stats?.Points > 1).ToArray();
+        if (rows.Length != 3) throw new IOException("可用的验收轨迹不足三条。");
+        var ids = rows.Select(row => MapViewModel.LocalTrackMapId(row.Path).ToString("D")).ToArray();
+        async Task<JsonElement> State() => JsonSerializer.Deserialize<JsonElement>(
+            await web.ExecuteScriptAsync("window.hikingGuideLocalTrackTest.inspect()"));
+        async Task<bool> Wait(Func<JsonElement, bool> test)
+        {
+            for (var i = 0; i < 50; i++)
+            {
+                if (test(await State())) return true;
+                await Task.Delay(60);
+            }
+            return false;
+        }
+        static HashSet<string?> Tracks(JsonElement state) => state.GetProperty("lines").EnumerateArray()
+            .Select(line => line.GetProperty("properties").GetProperty("trackId").GetString()).ToHashSet();
+        static HashSet<string?> Picked(JsonElement state) => state.GetProperty("selected").EnumerateArray()
+            .Select(value => value.GetString()).ToHashSet();
+        static MenuItem Item(ContextMenu menu, string label) => menu.Items.OfType<MenuItem>()
+            .Single(item => Equals(item.Header, label));
+
+        checks["显示勾选列固定在两个列表最前方"] =
+            _a.Columns[0].DisplayIndex == 0 && _b.Columns[0].DisplayIndex == 0 && _a.FrozenColumnCount >= 1;
+        var originalWidth = _a.Columns[0].Width.Value;
+        _b.Columns[0].Width = 68;
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+        SaveState();
+        checks["首列允许调整宽度并同步保存"] = _a.Columns[0].CanUserResize && _b.Columns[0].CanUserResize &&
+            _a.Columns[0].Width.Value == 68 && LoadState().VisibilityColumnWidth == 68;
+        _b.Columns[0].Width = originalWidth;
+        await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+        _a.UnselectAll();
+        await ClearPreviewAsync();
+        _a.SelectedItem = rows[0];
+        checks["点选未勾选文件仍以选中样式预览"] =
+            !rows[0].ShownOnMap && await Wait(state => Tracks(state).Contains(ids[0]) && Picked(state).SetEquals([ids[0]]));
+        await web.ExecuteScriptAsync("window.hikingGuideOfflineTest.click(113,23)");
+        checks["点击地图空白处取消未勾选轨迹预览"] = await Wait(state => Tracks(state).Count == 0 && Picked(state).Count == 0);
+
+        var foreground = FavoritesPanel.MouseProbe.GetForegroundWindow();
+        FavoritesPanel.MouseProbe.GetCursorPos(out var previousCursor);
+        var topmost = window.Topmost;
+        try
+        {
+            window.Topmost = true;
+            window.Activate();
+            FavoritesPanel.MouseProbe.SetForegroundWindow(new WindowInteropHelper(window).Handle);
+            await Task.Delay(250);
+            foreach (var grid in new[] { _a, _b })
+            {
+                grid.SelectedItems.Clear();
+                grid.ScrollIntoView(rows[2], grid.Columns[1]);
+                await Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.Render);
+                await Task.Delay(120);
+                var first = grid.ItemContainerGenerator.ContainerFromIndex(grid.Items.IndexOf(rows[0])) as DataGridRow;
+                var last = grid.ItemContainerGenerator.ContainerFromIndex(grid.Items.IndexOf(rows[2])) as DataGridRow;
+                if (first is null || last is null)
+                    throw new IOException($"鼠标拖选测试无法读取列表行。行数 {grid.Items.Count}，高度 {grid.ActualHeight}，可见 {grid.IsVisible}。");
+                var x = Math.Min(134, first.ActualWidth - 4);
+                var start = first.PointToScreen(new Point(x, first.ActualHeight / 2));
+                var end = last.PointToScreen(new Point(x, last.ActualHeight / 2));
+                FavoritesPanel.MouseProbe.SetCursorPos((int)start.X, (int)start.Y);
+                await Task.Delay(70);
+                FavoritesPanel.MouseProbe.mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+                for (var step = 1; step <= 4; step++)
+                {
+                    FavoritesPanel.MouseProbe.SetCursorPos((int)end.X, (int)(start.Y + (end.Y - start.Y) * step / 4));
+                    await Task.Delay(60);
+                }
+                FavoritesPanel.MouseProbe.mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+                await Task.Delay(100);
+                checks[grid == _a ? "实体鼠标左列表连续拖选范围" : "实体鼠标右列表连续拖选范围"] =
+                    Selection(grid).Contains(rows[0]) && Selection(grid).Contains(rows[2]) &&
+                    Selection(grid).Length == Math.Abs(grid.Items.IndexOf(rows[0]) - grid.Items.IndexOf(rows[2])) + 1;
+                checks[grid == _a ? "左拖选行索引" : "右拖选行索引"] =
+                    new { Start = grid.Items.IndexOf(rows[0]), End = grid.Items.IndexOf(rows[2]),
+                        Selected = Selection(grid).Select(row => grid.Items.IndexOf(row)).ToArray() };
+            }
+        }
+        finally
+        {
+            FavoritesPanel.MouseProbe.mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+            FavoritesPanel.MouseProbe.SetCursorPos(previousCursor.X, previousCursor.Y);
+            window.Topmost = topmost;
+            if (foreground != IntPtr.Zero) FavoritesPanel.MouseProbe.SetForegroundWindow(foreground);
+        }
+        _a.SelectedItems.Clear();
+        _a.SelectedItems.Add(rows[0]); _a.SelectedItems.Add(rows[1]);
+        Item(RowMenu(_a), "在地图上显示").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        checks["批量显示同步两个列表勾选"] = await Wait(state => Tracks(state).IsSupersetOf([ids[0], ids[1]])) &&
+            rows[0].ShownOnMap && rows[1].ShownOnMap &&
+            _b.Items.OfType<TrackIndexRow>().Count(row => row.ShownOnMap) == 2;
+
+        _a.UnselectAll();
+        _a.SelectedItems.Add(rows[2]);
+        checks["改选后保留已勾选轨迹及统一普通样式"] = await Wait(state =>
+            Tracks(state).SetEquals(ids) && Picked(state).SetEquals([ids[2]]) &&
+            state.GetProperty("color").GetString() == "#146d89");
+        await web.ExecuteScriptAsync("window.hikingGuideOfflineTest.click(113,23)");
+        checks["点击地图空白处保留勾选轨迹并恢复一般样式"] = await Wait(state =>
+            Tracks(state).SetEquals([ids[0], ids[1]]) && Picked(state).Count == 0);
+        await PreviewAsync([rows[2]], _a, fit: false);
+        await Wait(state => Picked(state).SetEquals([ids[2]]));
+        var selectionState = await State();
+        checks["改选后地图状态"] = new { Lines = Tracks(selectionState).ToArray(),
+            Picked = Picked(selectionState).ToArray(), Expected = ids, Color = selectionState.GetProperty("color"),
+            RowsSelected = Selection(_a).Select(row => row.Name).ToArray() };
+        var clicked = await web.ExecuteScriptAsync($$"""
+            (()=>{const m=window.hikingGuideLocalTrackTest;
+            const line=m.inspect().lines.find(f=>f.properties.trackId==='{{ids[0]}}');
+            if(!line)return false;const [a,b]=line.geometry.coordinates;
+            window.hikingGuide3DTest.at([(a[0]+b[0])/2,(a[1]+b[1])/2],16);return true;})()
+            """);
+        await Task.Delay(500);
+        if (clicked == "true")
+        {
+            await web.ExecuteScriptAsync($"window.hikingGuideLocalTrackTest.hit('{ids[0]}')");
+            checks["地图点击切换高亮样式"] = await Wait(state => Picked(state).SetEquals([ids[0]]));
+            await web.ExecuteScriptAsync($"window.hikingGuideLocalTrackTest.hit('{ids[0]}',true)");
+            for (var i = 0; i < 15 && _localMapMenu is null; i++) await Task.Delay(60);
+            var commands = _localMapMenu?.Items.OfType<MenuItem>().Select(item => item.Header?.ToString()).ToArray() ?? [];
+            checks["地图右键显示项目导入和回收入口"] = commands.SequenceEqual(
+                ["导入到当前项目", "导入到项目...", "删除轨迹（移动到回收站）"]);
+            if (_localMapMenu is { } mapMenu) mapMenu.IsOpen = false;
+        }
+        else checks["地图点击切换高亮样式"] = false;
+        _b.UnselectAll();
+        _b.SelectedItems.Add(rows[0]);
+        Item(RowMenu(_b), "在地图上隐藏").RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        checks["右键隐藏同步勾选且保留其它轨迹"] = await Wait(state =>
+            !Tracks(state).Contains(ids[0]) && Tracks(state).Contains(ids[1])) && !rows[0].ShownOnMap && rows[1].ShownOnMap;
+        checks["隐藏后地图状态"] = new { Lines = Tracks(await State()).ToArray(),
+            Checked = rows.Select(row => row.ShownOnMap).ToArray(), RowsSelected = Selection(_b).Select(row => row.Name).ToArray() };
+        _a.ScrollIntoView(rows[0], _a.Columns[0]);
+        await Dispatcher.InvokeAsync(UpdateLayout, DispatcherPriority.Render);
+        if (_a.ItemContainerGenerator.ContainerFromItem(rows[0]) is DataGridRow checkboxRow &&
+            FavoritesPanel.Descendants<CheckBox>(checkboxRow).FirstOrDefault() is { } checkbox)
+        {
+            checkbox.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            checks["列表勾选框可直接显示轨迹"] = await Wait(state => Tracks(state).Contains(ids[0])) && rows[0].ShownOnMap;
+            checkbox.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            checks["列表取消勾选直接隐藏轨迹"] = await Wait(state => !Tracks(state).Contains(ids[0])) && !rows[0].ShownOnMap;
+        }
+        else checks["列表显示列有可操作勾选框"] = false;
+        var originalMode = _main.Map.MarkerDisplayMode;
+        try
+        {
+            _main.Map.MarkerDisplayMode = originalMode == 0 ? 3 : 0;
+            checks["轨迹管理标注遵循全局显示方式"] = await Wait(state =>
+                state.GetProperty("markerMode").GetInt32() == _main.Map.MarkerDisplayMode);
+        }
+        finally { _main.Map.MarkerDisplayMode = originalMode; }
+        await SetTrackVisibilityAsync(rows, false, fit: false);
+        await ClearPreviewAsync();
+    }
+
     internal async Task CaptureAutomationLayoutAsync(string report, Dictionary<string, object?> checks)
     {
         _layout.ColumnDefinitions[0].Width = new GridLength(240);
@@ -169,7 +357,7 @@ internal sealed partial class LocalTrackPanel
         SaveState();
         var reloaded = LoadState();
         checks["同步后的列设置持久化"] = new[] { reloaded.A, reloaded.B }.All(columns =>
-            columns.Any(column => column.Header == "距离" && column.Index == 4 && column.Width == 104 && column.Visible));
+            columns.Any(column => column.Header == "距离" && column.Index == 3 && column.Width == 104 && column.Visible));
         await App.CaptureTrackPanelAsync(this, Path.Combine(report, "05-调整列宽和列序.png"));
         _destination.IsDropDownOpen = true;
         await Dispatcher.InvokeAsync(UpdateLayout, DispatcherPriority.Render);

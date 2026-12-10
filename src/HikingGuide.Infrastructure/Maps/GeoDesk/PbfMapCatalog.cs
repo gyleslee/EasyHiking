@@ -41,7 +41,8 @@ public sealed class PbfMapCatalog(string catalogPath, GeoDeskTool tool, Func<str
         return added;
     }
 
-    public async Task<PbfMapSource> BuildAsync(Guid id, string outputDirectory, IProgress<GeoDeskProgress>? progress, CancellationToken token)
+    public async Task<PbfMapSource> BuildAsync(Guid id, string outputDirectory, IProgress<GeoDeskProgress>? progress, CancellationToken token,
+        bool queueRouteIndex = true)
     {
         using var lease = Lock();
         var inventory = Read();
@@ -88,7 +89,7 @@ public sealed class PbfMapCatalog(string catalogPath, GeoDeskTool tool, Func<str
             };
             inventory.Sources[index] = result;
             Write(inventory);
-            if (File.Exists(GeoDeskQueryWorker.DefaultExecutable))
+            if (queueRouteIndex && File.Exists(GeoDeskQueryWorker.DefaultExecutable))
                 HikingRouteIndex.ForDataDirectory(Path.GetDirectoryName(_catalog)!).Queue(result);
             return result;
         }
@@ -162,15 +163,17 @@ public sealed class PbfMapCatalog(string catalogPath, GeoDeskTool tool, Func<str
         inventory.Sources[index] = source with { SourcePath = null };
         Write(inventory);
     }
-    public void Unmount(Guid id)
+    public Task UnmountAsync(Guid id)
     {
-        using var lease = Lock();
-        var inventory = Read();
-        if (inventory.Configurations.Any(config => config.Members.Any(member => member.SourceId == id)))
-            throw new InvalidOperationException("该数据源仍属于地图组合，请先从组合中移除。");
-        inventory.Sources.RemoveAt(IndexOf(inventory, id));
-        Write(inventory);
-        HikingRouteIndex.ForDataDirectory(Path.GetDirectoryName(_catalog)!).ForgetSource(id);
+        using (Lock())
+        {
+            var inventory = Read();
+            if (inventory.Configurations.Any(config => config.Members.Any(member => member.SourceId == id)))
+                throw new InvalidOperationException("该数据源仍属于地图组合，请先从组合中移除。");
+            inventory.Sources.RemoveAt(IndexOf(inventory, id));
+            Write(inventory);
+        }
+        return HikingRouteIndex.ForDataDirectory(Path.GetDirectoryName(_catalog)!).ForgetSourceAsync(id);
     }
 
     public IReadOnlyList<string> DeleteUnmountedFiles(PbfMapSource source, bool pbf, bool gol, bool cache, string? cacheParent)

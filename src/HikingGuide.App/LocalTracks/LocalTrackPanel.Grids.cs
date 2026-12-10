@@ -45,7 +45,7 @@ internal sealed partial class LocalTrackPanel
             AutoGenerateColumns = false, IsReadOnly = true, SelectionMode = DataGridSelectionMode.Extended,
             SelectionUnit = DataGridSelectionUnit.FullRow, CanUserAddRows = false, CanUserDeleteRows = false,
             CanUserResizeRows = false, EnableColumnVirtualization = true, EnableRowVirtualization = true,
-            FrozenColumnCount = 1, AllowDrop = true, MinWidth = 0
+            FrozenColumnCount = 2, AllowDrop = true, MinWidth = 0
         };
         VirtualizingPanel.SetVirtualizationMode(grid, VirtualizationMode.Recycling);
         ScrollViewer.SetHorizontalScrollBarVisibility(grid, ScrollBarVisibility.Auto);
@@ -53,6 +53,16 @@ internal sealed partial class LocalTrackPanel
         var rows = new Style(typeof(DataGridRow));
         rows.Setters.Add(new Setter(FrameworkElement.ToolTipProperty, new Binding(nameof(TrackIndexRow.Path))));
         grid.RowStyle = rows;
+        var template = new DataTemplate();
+        var check = new FrameworkElementFactory(typeof(CheckBox));
+        check.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        check.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        check.SetValue(UIElement.FocusableProperty, false);
+        check.SetValue(FrameworkElement.ToolTipProperty, "在地图上显示轨迹");
+        check.SetBinding(ToggleButton.IsCheckedProperty, new Binding(nameof(TrackIndexRow.ShownOnMap)) { Mode = BindingMode.OneWay });
+        template.VisualTree = check;
+        grid.Columns.Add(new DataGridTemplateColumn { Header = "显示", CellTemplate = template,
+            Width = DefaultVisibilityWidth, MinWidth = 28, MaxWidth = 300, CanUserSort = false, CanUserReorder = false });
         foreach (var (header, property, format, unit, width) in Fields)
             grid.Columns.Add(new DataGridTextColumn
             {
@@ -78,8 +88,8 @@ internal sealed partial class LocalTrackPanel
         public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => Binding.DoNothing;
     }
 
-    private static ColumnState[] Columns(DataGrid grid) => grid.Columns.Select(column => new ColumnState(
-        column.Header.ToString()!, column.DisplayIndex, column.Width.Value,
+    private static ColumnState[] Columns(DataGrid grid) => grid.Columns.Skip(1).Select(column => new ColumnState(
+        column.Header.ToString()!, column.DisplayIndex - 1, column.Width.Value,
         column.Visibility == Visibility.Visible, column.SortDirection)).ToArray();
 
     private static void RestoreColumns(DataGrid grid, ColumnState[] states)
@@ -87,8 +97,8 @@ internal sealed partial class LocalTrackPanel
         foreach (var entry in states.OrderBy(column => column.Index))
         {
             var header = entry.Header.Split('(')[0];
-            if (grid.Columns.FirstOrDefault(column => Equals(column.Header, header)) is not { } column) continue;
-            column.DisplayIndex = Math.Clamp(entry.Index, 0, grid.Columns.Count - 1);
+            if (grid.Columns.Skip(1).FirstOrDefault(column => Equals(column.Header, header)) is not { } column) continue;
+            column.DisplayIndex = Math.Clamp(entry.Index + 1, 1, grid.Columns.Count - 1);
             if (double.IsFinite(entry.Width)) column.Width = new DataGridLength(Math.Clamp(entry.Width, 30, 1500));
             column.Visibility = entry.Visible ? Visibility.Visible : Visibility.Collapsed;
             column.SortDirection = entry.Sort;
@@ -160,19 +170,49 @@ internal sealed partial class LocalTrackPanel
                 ? ListSortDirection.Descending : ListSortDirection.Ascending);
             SaveState();
         };
-        grid.ColumnDisplayIndexChanged += (_, _) => ScheduleColumnSynchronization(grid);
+        grid.ColumnDisplayIndexChanged += (_, _) =>
+        {
+            if (grid.Columns[0].DisplayIndex != 0 && !_syncingColumns)
+            {
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (grid.Columns[0].DisplayIndex != 0) grid.Columns[0].DisplayIndex = 0;
+                }, DispatcherPriority.DataBind);
+            }
+            ScheduleColumnSynchronization(grid);
+        };
         foreach (var column in grid.Columns)
         {
             EventHandler changed = (_, _) => ScheduleColumnSynchronization(grid);
             foreach (var property in SharedColumnProperties) property.AddValueChanged(column, changed);
             _columnHandlers.Add((column, changed));
         }
-        grid.PreviewMouseLeftButtonUp += (_, _) => { _canDrag = false; _dragRows = []; };
-        grid.SelectionChanged += async (_, _) =>
+        grid.AddHandler(ButtonBase.ClickEvent, new RoutedEventHandler(async (_, e) =>
         {
-            if (!_updating && IsVisible && (grid.SelectedItems.Count > 0 || _previewList == grid))
+            if (e.OriginalSource is CheckBox { DataContext: TrackIndexRow row } box)
+            {
+                e.Handled = true;
+                await SetTrackVisibilityAsync([row], !row.ShownOnMap, fit: !row.ShownOnMap);
+                box.GetBindingExpression(ToggleButton.IsCheckedProperty)?.UpdateTarget();
+            }
+        }));
+        grid.PreviewMouseLeftButtonUp += async (_, e) =>
+        {
+            var drag = _rangeGrid == grid && _rangeDragging;
+            var wasRow = _rangeGrid == grid;
+            EndRowDrag();
+            if (drag) e.Handled = true;
+            if (!_updating && IsVisible && (drag || wasRow &&
+                (_previewGrid != grid || _pickedPath is not null ||
+                 !Selection(grid).Select(row => row.Path).SequenceEqual(_transientTracks.Select(row => row.Path)))))
                 await PreviewAsync(Selection(grid), grid);
         };
+        grid.SelectionChanged += async (_, _) =>
+        {
+            if (!_updating && !_rowSelectionUpdating && IsVisible && (grid.SelectedItems.Count > 0 || _previewGrid == grid))
+                await PreviewAsync(Selection(grid), grid);
+        };
+        grid.LostMouseCapture += (_, _) => { if (_rangeGrid == grid && Mouse.Captured != grid) EndRowDrag(); };
         grid.PreviewMouseRightButtonDown += (_, e) =>
         {
             if (Ancestor<DataGridColumnHeader>(e.OriginalSource as DependencyObject) is { } column)
@@ -189,27 +229,47 @@ internal sealed partial class LocalTrackPanel
         };
         grid.PreviewMouseLeftButtonDown += async (_, e) =>
         {
-            _dragOrigin = e.GetPosition(grid);
-            var row = Ancestor<DataGridRow>(e.OriginalSource as DependencyObject)?.Item as TrackIndexRow;
-            _canDrag = row is not null;
-            _dragRows = row is not null && grid.SelectedItems.Contains(row) ? Selection(grid) : [];
-            if (_dragRows.Length != 0)
+            EndRowDrag();
+            if (Ancestor<CheckBox>(e.OriginalSource as DependencyObject) is not null) return;
+            if (Ancestor<DataGridRow>(e.OriginalSource as DependencyObject)?.Item is not TrackIndexRow row) return;
+            if (e.ClickCount == 2)
             {
-                if (_previewList == grid) await _main.Map.PrioritizeTrackLayerAsync("local");
-                else await PreviewAsync(_dragRows, grid);
+                e.Handled = true;
+                await SetTrackVisibilityAsync([row], true, fit: true);
+                return;
+            }
+            _rangeGrid = grid;
+            _rangeAnchor = grid.Items.IndexOf(row);
+            _rowPressPoint = e.GetPosition(grid);
+            _fileDrag = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+            _rangeBase = _fileDrag || Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? Selection(grid) : [];
+            if (_fileDrag)
+            {
+                if (!_rangeBase.Contains(row)) _rangeBase = [row];
+                e.Handled = true;
             }
         };
-        grid.MouseMove += (_, e) =>
+        grid.AddHandler(Mouse.PreviewMouseMoveEvent, new MouseEventHandler((_, e) =>
         {
-            if (!_canDrag || e.LeftButton != MouseButtonState.Pressed) return;
-            var delta = e.GetPosition(grid) - _dragOrigin;
-            if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
+            if (_rangeGrid != grid || e.LeftButton != MouseButtonState.Pressed) return;
+            var delta = e.GetPosition(grid) - _rowPressPoint;
+            if (!_rangeDragging && Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance &&
                 Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-            var rows = _dragRows.Length > 0 ? _dragRows : Selection(grid);
-            if (rows.Length == 0) return;
-            _canDrag = false;
-            DragDrop.DoDragDrop(grid, new DataObject(DragType, rows), DragDropEffects.Move | DragDropEffects.Copy);
-        };
+            e.Handled = true;
+            if (_fileDrag)
+            {
+                var rows = _rangeBase;
+                EndRowDrag();
+                if (rows.Length > 0)
+                    DragDrop.DoDragDrop(grid, new DataObject(DragType, rows), DragDropEffects.Move | DragDropEffects.Copy);
+                return;
+            }
+            if (!_rangeDragging) _preview?.Cancel();
+            _rangeDragging = true;
+            if (Mouse.Captured != grid) Mouse.Capture(grid, CaptureMode.SubTree);
+            UpdateRowDrag();
+            _rowDragTimer.Start();
+        }), true);
         grid.DragOver += (_, e) => UpdateDragEffect(e, GridFolder(grid));
         grid.Drop += async (_, e) => await DropAsync(e, GridFolder(grid));
     }
@@ -243,7 +303,7 @@ internal sealed partial class LocalTrackPanel
     private ContextMenu ColumnMenu(DataGrid grid)
     {
         var menu = new ContextMenu();
-        foreach (var column in grid.Columns)
+        foreach (var column in grid.Columns.Skip(1))
         {
             var item = new MenuItem { Header = column.Header, IsCheckable = true, IsChecked = column.Visibility == Visibility.Visible };
             item.Click += (_, _) =>
@@ -254,10 +314,11 @@ internal sealed partial class LocalTrackPanel
         }
         AddItem(menu, "恢复默认列设置", () =>
         {
+            grid.Columns[0].Width = DefaultVisibilityWidth;
             for (var i = 0; i < Fields.Length; i++)
             {
-                var column = grid.Columns[i];
-                column.DisplayIndex = i; column.Width = new DataGridLength(Fields[i].Width);
+                var column = grid.Columns[i + 1];
+                column.DisplayIndex = i + 1; column.Width = new DataGridLength(Fields[i].Width);
                 column.Visibility = Visibility.Visible; column.SortDirection = null;
             }
             SetItems(grid, grid.ItemsSource?.OfType<TrackIndexRow>() ?? []);
@@ -273,44 +334,4 @@ internal sealed partial class LocalTrackPanel
         menu.Items.Add(item);
     }
 
-    private async Task PreviewAsync(TrackIndexRow[] rows, DataGrid? source = null, bool fit = true)
-    {
-        _preview?.Cancel();
-        if (rows.Length == 0) { await ClearPreviewAsync(); return; }
-        _previewList = source;
-        using var preview = new CancellationTokenSource();
-        _preview = preview;
-        var token = preview.Token;
-        try
-        {
-            await _main.Map.PrioritizeTrackLayerAsync("local");
-            await Task.Delay(150, token);
-            var tracks = await Task.Run(async () =>
-            {
-                var results = new List<TrackImportResult>();
-                foreach (var row in rows.Take(8))
-                {
-                    token.ThrowIfCancellationRequested();
-                    var result = await _main.LocalTrackFiles.ImportAsync(row.Path, cancellationToken: token);
-                    if (result.IsSuccess) results.Add(result);
-                }
-                return results;
-            }, token);
-            token.ThrowIfCancellationRequested();
-            await _main.Map.SetLocalTrackPreviewAsync(tracks, fit);
-            if (_job is null) SetStatus(tracks.Count == 0 ? "所选文件无法预览。" :
-                $"已选择 {rows.Length} 个文件 · 地图预览 {tracks.Count} 个文件");
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        { SetStatus($"预览失败。{error.Message}"); }
-        finally { if (ReferenceEquals(_preview, preview)) _preview = null; }
-    }
-
-    private Task ClearPreviewAsync()
-    {
-        _previewList = null;
-        _preview?.Cancel();
-        return _main.Map.SetLocalTrackPreviewAsync([], false);
-    }
 }

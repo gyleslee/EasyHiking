@@ -49,6 +49,56 @@ public sealed class HikingRouteLibraryTests
     }
 
     [Fact]
+    public void ParallelWaysBecomeOneThroughRouteAndOneSelectableBranch()
+    {
+        var geometry = HikingRouteGeometryBuilder.Build([
+            Way(1, 1, 2, 0, .01),
+            Way(2, 2, 3, .01, .03),
+            new("way", 3, "", 3, 2, [Point(.03), Point(.02, .003), Point(.01)]),
+            Way(4, 3, 4, .03, .04)
+        ], false);
+
+        Assert.True(geometry.HasBranches);
+        Assert.Equal(0, geometry.RetracedMeters);
+        var main = Assert.Single(geometry.Parts, part => part.IsMain);
+        var branch = Assert.Single(geometry.Parts, part => part.Role == "spur");
+        Assert.Equal([Point(0), Point(.01), Point(.03), Point(.04)], Assert.Single(main.Segments));
+        Assert.Equal([Point(.01), Point(.02, .003), Point(.03)], Assert.Single(branch.Segments));
+        var exported = geometry.ToExportTracks("岔路测试", "GOL", 42, ["", "spur"]);
+        Assert.Equal(2, exported.Length);
+        Assert.All(exported, track => Assert.Single(track.Segments));
+        Assert.Single(geometry.ToExportTracks("岔路测试", "GOL", 42, [""]));
+    }
+
+    [Fact]
+    public void OrderedThroughRouteWithAnInsertedLoopHonorsExplicitMainWay()
+    {
+        var geometry = HikingRouteGeometryBuilder.Build([
+            Way(1, 1, 2, 0, .01),
+            Way(2, 2, 3, .01, .03),
+            new("way", 3, "main", 3, 2, [Point(.03), Point(.02, .004), Point(.01)]),
+            Way(4, 2, 3, .01, .03) with { Coordinates = [Point(.01), Point(.02, -.004), Point(.03)] },
+            Way(5, 3, 4, .03, .04)
+        ], false);
+
+        Assert.Equal([Point(0), Point(.01), Point(.02, .004), Point(.03), Point(.04)],
+            Assert.Single(geometry.Parts.Single(part => part.IsMain).Segments));
+        Assert.Equal(2, geometry.Parts.Single(part => part.Role == "spur").Segments.Length);
+    }
+
+    [Fact]
+    public void RepeatedCorridorIsNotMistakenForAnAlternative()
+    {
+        var repeated = Way(2, 2, 3, .01, .03);
+        var geometry = HikingRouteGeometryBuilder.Build([
+            Way(1, 1, 2, 0, .01), repeated, repeated, repeated, Way(3, 3, 4, .03, .04)
+        ], false);
+
+        Assert.Equal([Point(0), Point(.01), Point(.03), Point(.01), Point(.03), Point(.04)],
+            Assert.Single(Assert.Single(geometry.Parts).Segments));
+    }
+
+    [Fact]
     public void UnorderedRouteIncludesAnInteriorJunctionAndOnlyRetracesTheShortLeg()
     {
         var geometry = HikingRouteGeometryBuilder.Build([

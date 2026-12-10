@@ -1,4 +1,6 @@
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using HikingGuide.App.LocalTracks;
 using HikingGuide.App.Services;
 using HikingGuide.Application.Maps;
@@ -14,7 +16,9 @@ public sealed partial class MapViewModel
 {
     private int _localTrackPreviewRevision;
     private CancellationTokenSource? _localTrackPhotoRequests;
-    private sealed record LocalTrackMarkerMedia(string Name, LocalTrackPhotos.Photo[] Local, ExternalMediaReference[] Online);
+    private sealed record LocalTrackMarkerMedia(Waypoint Point, TrackImportResult File,
+        LocalTrackPhotos.Photo[] Local, ExternalMediaReference[] Online);
+    private bool _localTrackViewerOpen;
 
     private Dictionary<Guid, LocalTrackMarkerMedia> _localTrackPhotos = [];
     private readonly SemaphoreSlim _localTrackThumbnailGate = new(3);
@@ -27,7 +31,18 @@ public sealed partial class MapViewModel
         ? _bridge.SendAsync(MapProtocol.SerializeCommand("PrioritizeTrackLayer", new { layer }))
         : Task.CompletedTask;
 
-    internal async Task SetLocalTrackPreviewAsync(IReadOnlyList<TrackImportResult> results, bool fit)
+    internal event EventHandler<MapEventMessage>? LocalTrackPicked;
+
+    internal static Guid LocalTrackMapId(string path) =>
+        new(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())).AsSpan(0, 16));
+
+    internal Task SetLocalTrackSelectionAsync(Guid[] selected) => _bridge?.IsReady == true
+        ? _bridge.SendAsync(MapProtocol.SerializeCommand("SetLocalTrackSelection",
+            new { selected, order = _localTrackPreviewRevision }))
+        : Task.CompletedTask;
+
+    internal async Task SetLocalTrackPreviewAsync(IReadOnlyList<TrackImportResult> results, bool fit,
+        Guid[]? selected = null, Guid[]? focus = null)
     {
         if (_bridge?.IsReady != true) return;
         var revision = ++_localTrackPreviewRevision;
@@ -38,15 +53,18 @@ public sealed partial class MapViewModel
         var lookups = await Task.Run(() => results.Select(LocalTrackPhotosForFile).ToArray());
         if (revision != _localTrackPreviewRevision) return;
         var features = new List<object>();
+        var segments = results.Sum(file => file.TrackSegmentCount);
+        var segmentBudget = Math.Max(2, Math.Min(10000, 240000 / Math.Max(1, segments)));
         foreach (var (file, photos, linksByOwner) in lookups)
         {
+            var trackId = file.SourceFile is { } path ? LocalTrackMapId(path) : Guid.Empty;
             foreach (var track in file.Tracks)
             foreach (var segment in track.Segments.Where(segment => segment.Points.Count >= 2))
             {
-                var stride = Math.Max(1, (segment.Points.Count + 9999) / 10000);
+                var stride = Math.Max(1, (segment.Points.Count + segmentBudget - 1) / segmentBudget);
                 var coordinates = segment.Points.Where((_, index) => index % stride == 0 || index == segment.Points.Count - 1)
                     .Select(point => new[] { point.Longitude, point.Latitude });
-                features.Add(new { type = "Feature", properties = new { name = track.Name, color = TrackDisplayColor.IsValid(track.DisplayColor) ? track.DisplayColor : "#146d89" }, geometry = new { type = "LineString", coordinates } });
+                features.Add(new { type = "Feature", properties = new { name = track.Name, trackId }, geometry = new { type = "LineString", coordinates } });
             }
             foreach (var point in file.Waypoints.Take(1000))
             {
@@ -55,13 +73,13 @@ public sealed partial class MapViewModel
                 var attachedUrls = available.Select(photo => photo.Url).ToHashSet(StringComparer.Ordinal);
                 var online = references.Where(item => !attachedUrls.Contains(item.Url)).ToArray();
                 if (available.Length + online.Length > 0)
-                    images[point.Id] = new(point.Name ?? "标注", available, online);
+                    images[point.Id] = new(point, file, available, online);
                 features.Add(new
                 {
                     type = "Feature",
                     properties = new
                     {
-                        name = point.Name, namedLabel = point.Name, waypointId = point.Id,
+                        name = point.Name, namedLabel = point.Name, waypointId = point.Id, trackId,
                         mediaInternalCount = available.Length, mediaExternalCount = online.Length,
                         description = point.Description, elevation = point.SourceElevation,
                         links = references.Select(item => item.Url).Take(10).ToArray()
@@ -74,7 +92,7 @@ public sealed partial class MapViewModel
         await _bridge.SendAsync(MapProtocol.SerializeCommand("SetLocalTrackPreview", new
         {
             geoJson = new { type = "FeatureCollection", features },
-            fit,
+            fit, selected, focus,
             order = revision
         }));
     }
@@ -92,18 +110,61 @@ public sealed partial class MapViewModel
             _ = SendLocalTrackThumbnailAsync(id, marker, _localTrackPreviewRevision, requests.Token);
             return;
         }
-        var imageDownloader = marker.Online.Length > 0 ? LocalTrackImageDownloader : null;
-        var items = marker.Local.Select(photo => new FavoriteImageViewItem(photo.Name,
-            token => Task.Run(async () => FavoriteImageService.Decode(await photo.ReadAsync(token)), token)))
+        if (!_localTrackViewerOpen) _ = OpenLocalTrackPhotosAsync(marker, _localTrackPreviewRevision);
+    }
+
+    private async Task OpenLocalTrackPhotosAsync(LocalTrackMarkerMedia selected, int order)
+    {
+        _localTrackViewerOpen = true;
+        try
+        {
+            var track = selected.Point.AssociatedTrackId is { } trackId
+                ? selected.File.Tracks.FirstOrDefault(item => item.Id == trackId)
+                : selected.File.Tracks.Count == 1 ? selected.File.Tracks[0] : null;
+            var candidates = selected.File.Waypoints.Where(point =>
+                _localTrackPhotos.TryGetValue(point.Id, out var media) && ReferenceEquals(media.File, selected.File) &&
+                (point.AssociatedTrackId == track?.Id || point.AssociatedTrackId is null && selected.File.Tracks.Count == 1))
+                .ToArray();
+            var album = track is not null && track.Segments.Any(segment => segment.Points.Count >= 2)
+                ? await Task.Run(() => MarkerPhotoNavigation.OrderAlongTrack(track, candidates))
+                : [selected.Point];
+            if (order != _localTrackPreviewRevision) return;
+            var index = album.ToList().FindIndex(point => point.Id == selected.Point.Id);
+            bool CanMove(int step) => order == _localTrackPreviewRevision && index >= 0 &&
+                index + step >= 0 && index + step < album.Count;
+            ImageViewerGroup? Navigate(int step)
+            {
+                if (!CanMove(step) || !_localTrackPhotos.TryGetValue(album[index + step].Id, out var next)) return null;
+                index += step;
+                _ = SetPhotoViewerMarkerAsync(next.Point);
+                return new(PhotoTitle(next), BuildLocalTrackPhotoItems(next));
+            }
+            var viewer = new FavoriteImageViewerWindow(BuildLocalTrackPhotoItems(selected),
+                title: PhotoTitle(selected), navigate: Navigate, canNavigate: CanMove)
+            { Owner = System.Windows.Application.Current.MainWindow };
+            await SetPhotoViewerMarkerAsync(selected.Point);
+            try { viewer.ShowDialog(); }
+            finally { await SetPhotoViewerMarkerAsync(null); }
+        }
+        catch (Exception error)
+        {
+            _log.Error(error, "打开本地轨迹标注图片失败");
+            UserMessage?.Invoke(this, "打开标注图片失败。");
+        }
+        finally { _localTrackViewerOpen = false; }
+    }
+
+    private static string PhotoTitle(LocalTrackMarkerMedia marker) => (marker.Point.Name ?? "标注") + "｜图片";
+
+    private static FavoriteImageViewItem[] BuildLocalTrackPhotoItems(LocalTrackMarkerMedia marker) =>
+        marker.Local.Select(photo => new FavoriteImageViewItem(photo.Name,
+            token => Task.Run(async () => ProjectPhotoDecoder.Decode(await photo.ReadAsync(token)), token)))
             .Concat(marker.Online.Select(photo => new FavoriteImageViewItem(photo.DisplayName ?? "网络图片",
                 token => Task.Run(async () =>
                 {
-                    var download = await imageDownloader!.DownloadAsync(photo.Url, cancellationToken: token);
-                    return FavoriteImageService.Decode(await File.ReadAllBytesAsync(download.CachePath, token));
+                    var download = await LocalTrackImageDownloader.DownloadAsync(photo.Url, cancellationToken: token);
+                    return ProjectPhotoDecoder.Decode(await File.ReadAllBytesAsync(download.CachePath, token));
                 }, token)))).ToArray();
-        new FavoriteImageViewerWindow(items, title: marker.Name + " · 标注图片")
-        { Owner = System.Windows.Application.Current.MainWindow }.ShowDialog();
-    }
 
     private async Task SendLocalTrackThumbnailAsync(Guid id, LocalTrackMarkerMedia marker, int order, CancellationToken token)
     {

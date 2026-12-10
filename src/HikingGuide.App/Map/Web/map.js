@@ -35,6 +35,14 @@ let suppressNextViewPersistence = false;
 let lastTracks = emptyCollection;
 let osmHikingRouteOrder = 0;
 let localTrackPreviewOrder = 0;
+let selectedLocalTrackIds = [];
+let hasLocalTracks = false;
+function selectLocalTracks(ids) {
+  selectedLocalTrackIds = Array.isArray(ids) ? ids : [];
+  const filter = ["in", ["get", "trackId"], ["literal", selectedLocalTrackIds]];
+  map.setFilter("local-track-selected", filter);
+  map.setFilter("local-track-selected-outline", filter);
+}
 let localTrackPreviewPopup = null;
 let localTrackMarkers;
 let localTrackMarkerMode = 3;
@@ -64,6 +72,25 @@ let dragEndedAt = 0;
 let snapPickNodeId = null;
 let addMarkerKind = null;
 let activeMediaPopup = null;
+let photoViewerMarkerId = null;
+function hideLocalTrackPopup() {
+  localTrackPreviewPopup?.remove();
+  localTrackPreviewPopup = null;
+}
+function setPhotoViewerMarker(payload) {
+  photoViewerMarkerId = payload.id || null;
+  hideMarkerPopup();
+  hideLocalTrackPopup();
+  const source = map.getSource("photoViewerMarker");
+  if (!photoViewerMarkerId) { source?.setData(emptyCollection); return; }
+  const coordinates = [payload.longitude, payload.latitude];
+  source?.setData({
+    type: "FeatureCollection",
+    features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates } }]
+  });
+  if (map.getLayer("photo-viewer-marker")) map.moveLayer("photo-viewer-marker");
+  map.easeTo({center: coordinates, duration: 260, padding: {top:0,right:0,bottom:0,left:0}});
+}
 let markerDisplay;let markerHover;
 function hideMarkerPopup(){activeMediaPopup?.popup.remove();activeMediaPopup=null;markerHover?.remove();markerHover=null;}
 let trackEdit = null;
@@ -142,6 +169,7 @@ const map = new maplibregl.Map({
       guideNodes: { type: "geojson", data: emptyCollection },
       guideSegments: { type: "geojson", data: emptyCollection },
       elevationHover: { type: "geojson", data: emptyCollection },
+      photoViewerMarker: { type: "geojson", data: emptyCollection },
       trackEditHandles: { type: "geojson", data: emptyCollection },
       trackEditRange: { type: "geojson", data: emptyCollection }
       ,routePreviewLegs: { type: "geojson", data: emptyCollection }
@@ -149,11 +177,16 @@ const map = new maplibregl.Map({
     },
     layers: [
       { id: "background", type: "background", paint: { "background-color": "#eef1f4" } },
+      { id: "photo-viewer-marker", type: "circle", source: "photoViewerMarker", paint: {
+        "circle-radius": 10, "circle-color": "#ffe258", "circle-stroke-color": "#24282c", "circle-stroke-width": 2
+      } },
       { id: "elevation-hover", type: "circle", source: "elevationHover", paint: { "circle-radius": 8, "circle-color": "#ff7a00", "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } },
       { id: "osm-hiking-route-outline", type: "line", source: "osmHikingRoutePreview", layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": 7 } },
       { id: "osm-hiking-route-main", type: "line", source: "osmHikingRoutePreview", filter: ["==", ["get", "main"], true], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#8c3382", "line-width": 4 } },
       { id: "osm-hiking-route-branches", type: "line", source: "osmHikingRoutePreview", filter: ["==", ["get", "main"], false], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#74554a", "line-width": 3, "line-dasharray": [2, 1.5] } },
-      { id: "local-track-preview-line", type: "line", source: "localTrackPreview", filter: ["==", ["geometry-type"], "LineString"], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 4 } },
+      { id: "local-track-preview-line", type: "line", source: "localTrackPreview", filter: ["==", ["geometry-type"], "LineString"], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#146d89", "line-width": 4 } },
+      { id: "local-track-selected-outline", type: "line", source: "localTrackPreview", filter: ["==", ["get", "trackId"], ""], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#ffffff", "line-width": 1, "line-gap-width": 8 } },
+      { id: "local-track-selected", type: "line", source: "localTrackPreview", filter: ["==", ["get", "trackId"], ""], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": "#FD9700", "line-width": 8 } },
       { id: "local-track-preview-points", type: "circle", source: "localTrackMarkers", filter: ["==", ["geometry-type"], "Point"], paint: { "circle-radius": 5, "circle-color": "#146d89", "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } },
       { id: "tracks-normal", type: "line", source: "tracks", filter: ["==", ["get", "isActive"], false], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 3, "line-opacity": .82 } },
       { id: "tracks-active", type: "line", source: "tracks", filter: ["==", ["get", "isActive"], true], layout: { "line-cap": "round", "line-join": "round" }, paint: { "line-color": ["get", "color"], "line-width": 4, "line-opacity": .94 } },
@@ -263,6 +296,36 @@ function lineHit(point, layers = ["tracks-hit"], tolerance = trackEdit ? trackPi
     return map.project([longitude, coordinate[1]]);
   }, tolerance, trackEdit?.trackId);
 }
+function localTrackHit(event, projectHit) {
+  if (trackEdit || snapPickNodeId || addMarkerKind || !hasLocalTracks) return null;
+  if (projectHit && trackDisplay?.topTrackLayer !== "local") return null;
+  return lineHit(event.point, ["local-track-selected", "local-track-preview-line"]);
+}
+function postLocalTrackHit(type, event, hit) {
+  const id = hit?.properties?.trackId;
+  if (!id) return false;
+  trackDisplay?.prioritize("local");
+  selectLocalTracks([id]);
+  if (type === "LocalTrackClicked") post("TrackSelectionCleared", { projectId, revision });
+  if (event.originalEvent) event.originalEvent.__hgTrackHit = true;
+  post(type, { trackId: id, requestId: localTrackPreviewOrder, screenX: event.point.x, screenY: event.point.y });
+  return true;
+}
+window.hikingGuideLocalTrackTest.inspect = () => ({
+  lines: map.getSource("localTrackPreview")?.serialize()?.data?.features ?? [],
+  selected: selectedLocalTrackIds,
+  color: map.getPaintProperty("local-track-preview-line", "line-color"),
+  markerMode: localTrackMarkers?.mode
+});
+window.hikingGuideLocalTrackTest.hit = (id, right = false) => {
+  const feature = window.hikingGuideLocalTrackTest.inspect().lines.find(f => f.properties.trackId === id);
+  const coordinates = feature?.geometry.coordinates;
+  if (!coordinates?.length) return false;
+  const i = Math.floor((coordinates.length - 1) / 2), a = coordinates[i], b = coordinates[i + 1];
+  const lngLat = maplibregl.LngLat.convert([(a[0]+b[0])/2,(a[1]+b[1])/2]);
+  map.fire(right ? "contextmenu" : "click", { point: map.project(lngLat), lngLat, preventDefault() {}, originalEvent: { target: map.getCanvas() } });
+  return true;
+};
 window.hikingGuideT10Test = {
   inspect: () => ({ projectId, revision, edit: trackEdit, handleIds: trackEditHandles.features.map(f => f.properties.pointId),
     selectedTrackIds, selectedSectionFilter: map.getFilter("split-sections-selected"), selectedTrackFilter: map.getFilter("tracks-selected"),
@@ -370,6 +433,7 @@ window.hikingGuidePanKey=key=>{if(editable(document.activeElement)||draggingTrac
 map.getContainer().addEventListener("keydown", event => {
   if(event.key === "Delete" && !editable(event.target) && !event.ctrlKey && !event.shiftKey && !event.altKey){
     event.preventDefault();event.stopPropagation();
+    if(trackDisplay?.topTrackLayer==="local"&&selectedLocalTrackIds.length>0)return;
     if(!event.repeat&&!draggingTrackHandle&&!draggingMarker)post("DeleteSelectionRequested",{projectId,revision});
     return;
   }
@@ -391,10 +455,16 @@ map.getContainer().addEventListener("keydown", event => {
     }
   }
 }, true);
+function clearLocalTrackSelection() {
+  if (selectedLocalTrackIds.length > 0)
+    post("LocalTrackSelectionCleared", { requestId: localTrackPreviewOrder });
+}
 map.on("click", event => {
-  if (map.getLayer("local-track-preview-points") && !routePlanning && !trackEdit && !offlineSelection.active) {
+  if (!photoViewerMarkerId && map.getLayer("local-track-preview-points") && !routePlanning && !trackEdit && !offlineSelection.active) {
     const point = map.queryRenderedFeatures(event.point, { layers: localTrackMarkerLayers.filter(id => map.getLayer(id)) })[0];
     if (point) {
+      if (event.originalEvent) event.originalEvent.localTrackMarkerHit = true;
+      hideMarkerPopup();
       const content = document.createElement("div");
       const info = point.properties || {};
       let links = [];
@@ -410,7 +480,10 @@ map.on("click", event => {
       if (info.mediaInternalCount > 0 || info.mediaExternalCount > 0) {
         const open = document.createElement("button");
         open.textContent = "查看标注图片";
-        open.onclick = () => post("LocalTrackPhotosOpened", { waypointId: info.waypointId, requestId: localTrackPreviewOrder });
+        open.onclick = () => {
+          hideLocalTrackPopup();
+          post("LocalTrackPhotosOpened", { waypointId: info.waypointId, requestId: localTrackPreviewOrder });
+        };
         content.appendChild(open);
       }
       localTrackPreviewPopup?.remove();
@@ -429,6 +502,7 @@ map.on("click", event => {
     if (favorite) {
       event.originalEvent.favoriteHit = true;
       post("TrackSelectionCleared", {projectId,revision});
+      clearLocalTrackSelection();
       favoriteInteraction.clicked(favorite);
       return;
     }
@@ -454,6 +528,8 @@ map.on("click", event => {
   if (markerHit) return;
   if (performance.now() - dragEndedAt < 180) return;
   const track = lineHit(event.point);
+  if (postLocalTrackHit("LocalTrackClicked", event, localTrackHit(event, track))) return;
+  clearLocalTrackSelection();
   if (!track?.properties?.trackId) {
     return;
   }
@@ -514,6 +590,7 @@ map.on("contextmenu", event => {
     return;
   }
   const track = lineHit(event.point);
+  if (postLocalTrackHit("LocalTrackContextMenuRequested", event, localTrackHit(event, track))) return;
   const section = track && !event.originalEvent?.altKey && lineHit(event.point, ["split-sections-hit"], trackEdit ? trackPickProfile.editPixels : trackPickProfile.normalPixels, track.properties.trackId);
   if (section?.properties?.splitSectionId) {
     post("SplitSectionContextMenuRequested", { projectId, revision,
@@ -597,6 +674,7 @@ map.on("mouseup", event => {
 });
 
 function showMediaPopup(feature, coordinates, id, kind) {
+  if (photoViewerMarkerId) return;
   markerHover?.remove();markerHover=null;
   const props = feature?.properties || {};
   const internalCount = Number(props.mediaInternalCount || 0);
@@ -621,9 +699,12 @@ function showMediaPopup(feature, coordinates, id, kind) {
   const button = document.createElement("button");
   button.type = "button";button.style.cssText="align-self:flex-start;flex-shrink:0;margin-top:8px";
   button.textContent = internalCount > 0 ? "查看图片" : "下载并查看";
-  button.addEventListener("click", () => post("MediaOpenRequested", {
-    projectId, revision, ...(kind === "guide" ? { guideNodeId: id } : { waypointId: id })
-  }));
+  button.addEventListener("click", () => {
+    hideMarkerPopup();
+    post("MediaOpenRequested", {
+      projectId, revision, ...(kind === "guide" ? { guideNodeId: id } : { waypointId: id })
+    });
+  });
   root.append(button);
   const popup = new maplibregl.Popup({ closeButton: true,maxWidth:"300px" }).setLngLat(coordinates).setDOMContent(root).addTo(map);
   activeMediaPopup?.popup.remove();
@@ -642,7 +723,7 @@ function showMediaPopup(feature, coordinates, id, kind) {
 for (const layer of ["waypoints", "waypoints-selected", "waypoint-labels", "waypoint-media-badges","waypoint-display","waypoint-thumbnails"]) {
   map.on("click", layer, event => {
   if(offlineSelection.active)return;
-    if (routePlanning || event.originalEvent?.favoriteHit) return;
+    if (routePlanning || photoViewerMarkerId || event.originalEvent?.favoriteHit || event.originalEvent?.localTrackMarkerHit) return;
     if (addMarkerKind) return;
     if (performance.now() - dragEndedAt < 180) return;
     const id = event.features?.[0]?.properties?.waypointId;
@@ -655,7 +736,7 @@ for (const layer of ["waypoints", "waypoints-selected", "waypoint-labels", "wayp
 for (const layer of ["guide-nodes", "guide-nodes-selected", "guide-node-labels", "guide-node-media-badges","guide-display","guide-thumbnails"]) {
   map.on("click", layer, event => {
   if(offlineSelection.active)return;
-    if (routePlanning || event.originalEvent?.favoriteHit) return;
+    if (routePlanning || photoViewerMarkerId || event.originalEvent?.favoriteHit || event.originalEvent?.localTrackMarkerHit) return;
     if (addMarkerKind) return;
     if (performance.now() - dragEndedAt < 180) return;
     const id = event.features?.[0]?.properties?.guideNodeId;
@@ -666,13 +747,13 @@ for (const layer of ["guide-nodes", "guide-nodes-selected", "guide-node-labels",
   });
 }
 for(const layer of ["waypoint-display","waypoint-thumbnails","guide-display","guide-thumbnails","waypoints","guide-nodes"]){
- map.on('mouseenter',layer,e=>{if(routePlanning||draggingMarker)return;const p=e.features?.[0]?.properties;if(!p?.namedLabel)return;const node=document.createElement('div');node.textContent=p.namedLabel;node.style.cssText='white-space:pre-wrap;max-height:240px;overflow:auto';markerHover?.remove();markerHover=new maplibregl.Popup({closeButton:false,closeOnClick:false,maxWidth:'360px'}).setLngLat(e.lngLat).setDOMContent(node).addTo(map);});
+ map.on('mouseenter',layer,e=>{if(photoViewerMarkerId||routePlanning||draggingMarker)return;const p=e.features?.[0]?.properties;if(!p?.namedLabel)return;const node=document.createElement('div');node.textContent=p.namedLabel;node.style.cssText='white-space:pre-wrap;max-height:240px;overflow:auto';markerHover?.remove();markerHover=new maplibregl.Popup({closeButton:false,closeOnClick:false,maxWidth:'360px'}).setLngLat(e.lngLat).setDOMContent(node).addTo(map);});
  map.on('mouseleave',layer,()=>{markerHover?.remove();markerHover=null;});
 }
 for (const layer of ["guide-segments", "guide-segments-selected"]) {
   map.on("click", layer, event => {
   if(offlineSelection.active)return;
-    if (routePlanning || trackEdit || event.originalEvent?.favoriteHit || event.originalEvent?.__hgTrackHit) return;
+    if (routePlanning || trackEdit || event.originalEvent?.favoriteHit || event.originalEvent?.localTrackMarkerHit || event.originalEvent?.__hgTrackHit) return;
     const id = event.features?.[0]?.properties?.guideSegmentId;
     if (id) post("GuideSegmentClicked", { projectId, revision, guideSegmentId: id });
   });
@@ -735,6 +816,14 @@ function setGeoJson(sourceId, geoJson, command, appendTracks = false) {
 }
 
 window.hikingGuideMarkerDisplayTest={
+  viewer: () => {
+    const center = map.getCenter();
+    const canvas = map.getCanvas();
+    return { id: photoViewerMarkerId, center, zoom: map.getZoom(),
+      hasPopup: !!activeMediaPopup || !!localTrackPreviewPopup,
+      highlighted: map.queryRenderedFeatures([canvas.clientWidth / 2, canvas.clientHeight / 2],
+        {layers:["photo-viewer-marker"]}).length > 0 };
+  },
  inspect:()=>({mode:markerDisplay?.mode,images:markerDisplay?.images.size,error:markerDisplay?.lastError||lastScriptError.message,urls:markerDisplay?.urls.size,pending:markerDisplay?.pending.size,features:map.getStyle().sources.waypoints?.data?.features,renderedText:map.queryRenderedFeatures({layers:['waypoint-display','guide-display'].filter(id=>map.getLayer(id))}).length,renderedThumbnails:map.queryRenderedFeatures({layers:['waypoint-thumbnails','guide-thumbnails'].filter(id=>map.getLayer(id))}).length}),
  popup:id=>{const f=(lastWaypoints.features||[]).find(f=>f.properties.waypointId===id);if(f)showMediaPopup(f,f.geometry.coordinates,id,'waypoint');},
  closePopup:()=>activeMediaPopup?.popup.remove(),
@@ -1313,7 +1402,7 @@ listen(async command => {
         clearTrackEdit();
         projectId = null; revision = 0;
         selectedTrackIds = []; selectedSplitSectionIds = [];
-        activeMediaPopup?.popup.remove(); activeMediaPopup = null;
+        setPhotoViewerMarker({});
         map.getSource("tracks")?.setData(emptyCollection);
         markerDisplay?.reset();markerHover?.remove();trackDisplay?.setEndpoints(emptyCollection);trackScene?.set(emptyCollection); lastTracks = emptyCollection; lastWaypoints = emptyCollection; lastGuideNodes = emptyCollection; lastGuideSegments = emptyCollection;
         map.getSource("splitSections")?.setData(emptyCollection);
@@ -1367,18 +1456,23 @@ listen(async command => {
         localTrackPreviewPopup?.remove();
         localTrackPreviewPopup = null;
         const data = Array.isArray(payload.geoJson?.features) ? payload.geoJson : emptyCollection;
-        map.getSource("localTrackPreview")?.setData({ ...data, features: data.features.filter(f => f.geometry.type === "LineString") });
+        const lines = data.features.filter(f => f.geometry.type === "LineString");
+        hasLocalTracks = lines.length > 0;
+        map.getSource("localTrackPreview")?.setData({ ...data, features: lines });
         localTrackMarkers ??= new MarkerDisplay(map, f => post("LocalTrackThumbnailRequested", {
           waypointId: f.properties.waypointId, requestId: localTrackPreviewOrder
         }), 10);
         localTrackMarkers.reset();
         localTrackMarkers.setMode(localTrackMarkerMode);
         localTrackMarkers.set("localTrackMarkers", { ...data, features: data.features.filter(f => f.geometry.type === "Point") });
-        if (payload.fit && data.features.length) {
+        selectLocalTracks(payload.selected);
+        const focus = new Set(payload.focus ?? []);
+        const toFit = payload.fit ? data.features : data.features.filter(f => focus.has(f.properties.trackId));
+        if (toFit.length) {
           const bounds = new maplibregl.LngLatBounds();
-          const first = data.features[0].geometry;
+          const first = toFit[0].geometry;
           const anchor = first.type === "Point" ? first.coordinates[0] : first.coordinates[0][0];
-          for (const feature of data.features) {
+          for (const feature of toFit) {
             const { type, coordinates } = feature.geometry;
             for (const point of type === "Point" ? [coordinates] : coordinates)
               bounds.extend([point[0] + 360 * Math.round((anchor - point[0]) / 360), point[1]]);
@@ -1387,6 +1481,9 @@ listen(async command => {
         }
         break;
       }
+      case "SetLocalTrackSelection":
+        if (payload.order === localTrackPreviewOrder) selectLocalTracks(payload.selected);
+        break;
       case "SetLocalTrackThumbnail":
         if (payload.order === localTrackPreviewOrder) localTrackMarkers?.thumbnail(payload.id, payload.url);
         break;
@@ -1573,6 +1670,7 @@ listen(async command => {
           placeSearchMarker = null;
         }
         break;
+      case "SetPhotoViewerMarker": setPhotoViewerMarker(payload); break;
       case "FlyToWaypoint":
         if (accepts(command)) map.flyTo({ center: [payload.longitude, payload.latitude], zoom: Math.max(map.getZoom(), payload.minimumZoom ?? 16), duration: 450 });
         break;

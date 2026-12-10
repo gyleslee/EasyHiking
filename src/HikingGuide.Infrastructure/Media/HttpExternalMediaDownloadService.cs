@@ -110,6 +110,7 @@ public sealed class HttpExternalMediaDownloadService : IExternalMediaDownloadSer
                 var contentType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
                 if (contentType is not null && contentType is not
                     ("image/jpeg" or "image/jpg" or "image/pjpeg" or "image/png" or "image/webp" or
+                     "image/gif" or "image/bmp" or "image/x-ms-bmp" or "image/tiff" or "image/x-tiff" or
                      "application/octet-stream" or "binary/octet-stream"))
                     throw new ExternalMediaException("该链接返回的内容不是支持的图片格式。");
                 var total = response.Content.Headers.ContentLength;
@@ -137,7 +138,9 @@ public sealed class HttpExternalMediaDownloadService : IExternalMediaDownloadSer
                     var bytes = await File.ReadAllBytesAsync(tempPath, timeout.Token);
                     if (!ProjectImageInspector.TryInspect(bytes, out var mime, out var extension, out var width, out var height) ||
                         contentType is not null && contentType is not ("application/octet-stream" or "binary/octet-stream") &&
-                        !(contentType == mime || mime == "image/jpeg" && contentType is "image/jpg" or "image/pjpeg"))
+                        !(contentType == mime || (mime, contentType) is
+                            ("image/jpeg", "image/jpg" or "image/pjpeg") or
+                            ("image/bmp", "image/x-ms-bmp") or ("image/tiff", "image/x-tiff")))
                         throw new ExternalMediaException("图片内容或文件签名无效。");
                     if (_imageValidator is not null &&
                         !await Task.Run(() => _imageValidator.CanDecode(bytes), timeout.Token))

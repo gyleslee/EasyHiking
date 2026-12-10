@@ -13,11 +13,11 @@
    <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="144"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
    <DockPanel Margin="0,0,12,0">
     <TextBlock DockPanel.Dock="Top" Text="地图或组合" FontWeight="SemiBold" Margin="0,0,0,6"/>
-    <ListBox x:Name="Configurations" DisplayMemberPath="DisplayName" SelectionChanged="SelectConfiguration" AutomationProperties.Name="地图或组合"/>
+    <ListBox SelectionMode="Extended" x:Name="Configurations" DisplayMemberPath="DisplayName" SelectionChanged="SelectConfiguration" AutomationProperties.Name="地图或组合"/>
    </DockPanel>
    <DockPanel Grid.Column="1" Margin="0,0,12,0">
     <TextBlock DockPanel.Dock="Top" Text="选择地图主题" FontWeight="SemiBold" Margin="0,0,0,6"/>
-    <ListBox x:Name="Library" DisplayMemberPath="Name" SelectionChanged="SelectTheme" AutomationProperties.Name="选择地图主题"/>
+    <ListBox SelectionMode="Extended" x:Name="Library" DisplayMemberPath="Name" SelectionChanged="SelectTheme" AutomationProperties.Name="选择地图主题"/>
    </DockPanel>
    <Grid Grid.Column="2">
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

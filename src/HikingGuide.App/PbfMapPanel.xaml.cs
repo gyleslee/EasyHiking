@@ -39,14 +39,24 @@ public partial class PbfMapPanel : UserControl
     {
         try
         {
-            var id = Selection().FirstOrDefault()?.Id;
+            var selectedIds = Selection().Select(source => source.Id).ToHashSet();
             var selectedConfig = (Configurations.SelectedItem as VectorMapConfiguration)?.Id;
             var inventory = _catalog.Read();
             var rows = inventory.Sources.Select(source => new SourceRow(source,
                 UnifiedMapActions.Application.MountedMapName(source.Id,source.DisplayName), ThemeName(source.Id),
                 RouteIndex.Status(source).Status)).ToArray();
-            Sources.ItemsSource = rows;
-            Sources.SelectedItem = rows.FirstOrDefault(row => row.Source.Id == id);
+            if (Sources.ItemsSource is not SourceRow[] current ||
+                !current.Select(row => (row.Source, row.DisplayName, row.Theme)).SequenceEqual(
+                    rows.Select(row => (row.Source, row.DisplayName, row.Theme))))
+            {
+                Sources.ItemsSource = rows;
+                foreach (var row in rows.Where(row => selectedIds.Contains(row.Source.Id)))
+                    Sources.SelectedItems.Add(row);
+            }
+            else
+            {
+                foreach (var row in current) row.SetRouteStatus(RouteIndex.Status(row.Source).Status);
+            }
             Configurations.ItemsSource = inventory.Configurations;
             Configurations.SelectedItem = inventory.Configurations.FirstOrDefault(config => config.Id == selectedConfig)
                 ?? inventory.Configurations.FirstOrDefault();
@@ -81,9 +91,18 @@ public partial class PbfMapPanel : UserControl
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    var result = await _catalog.BuildAsync(_catalog.RegisterNewPbf(path), picker.FolderName, progress, token);
+                    var result = await _catalog.BuildAsync(_catalog.RegisterNewPbf(path), picker.FolderName, progress, token,
+                        queueRouteIndex: false);
                     completed++;
-                    if (choice == MessageBoxResult.Yes) _catalog.DeleteBuiltPbf(result.Id);
+                    try
+                    {
+                        if (choice == MessageBoxResult.Yes)
+                        {
+                            _catalog.DeleteBuiltPbf(result.Id);
+                            result = result with { SourcePath = null };
+                        }
+                    }
+                    finally { RouteIndex.Queue(result); }
                 }
                 catch (Exception error) when (error is not OperationCanceledException)
                 {
@@ -151,19 +170,43 @@ public partial class PbfMapPanel : UserControl
     }
     private async void Unmount(object sender, RoutedEventArgs e)
     {
-        if (Selection() is not [var source]) { Status.Text = "请选择一个要移除的来源。"; return; }
+        var sources = Selection();
+        if (sources.Length == 0) { Status.Text = "请选择要移除挂载的地图。"; return; }
         var owner = Window.GetWindow(this);
+        static string?[] SourcePaths(PbfMapSource source) =>
+            [source.SourcePath, source.DatabasePath, source.PreviousDatabasePath];
         await RunAsync(async (_, _) =>
         {
-            var paths = MountedMapRemoval.Confirm(owner, [source.Id],
-                [source.SourcePath, source.DatabasePath, source.PreviousDatabasePath]);
+            var paths = MountedMapRemoval.Confirm(owner, sources.Select(source => source.Id),
+                sources.SelectMany(SourcePaths),
+                "\n勾选 GOL 后，该文件移到回收站时，其瓦片缓存和构建日志也会一并移入。");
             if (paths is null) return "已取消移除。";
-            _catalog.Unmount(source.Id);
             var app = UnifiedMapActions.Application;
-            if (_settings is not null) await app.RefreshMapRegistryAsync(_settings);
-            if (paths.Length > 0 && app.GeoDeskTiles is { } tiles)
-                await tiles.ReleaseWorkerAsync();
-            return MountedMapRemoval.Recycle(owner, paths);
+            var removed = new List<PbfMapSource>();
+            var failures = new List<string>();
+            foreach (var source in sources)
+            {
+                try
+                {
+                    await _catalog.UnmountAsync(source.Id);
+                    removed.Add(source);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { failures.Add($"{source.DisplayName}：{error.Message}"); }
+            }
+            if (removed.Count == 0) return string.Join("；", failures);
+            if (paths.Length > 0)
+            {
+                if (_settings is not null) await app.RefreshMapRegistryAsync(_settings);
+                if (app.GeoDeskTiles is { } tiles)
+                    foreach (var source in removed) await tiles.ReleaseSourceAsync(source.Id);
+                var removedPaths = removed.SelectMany(SourcePaths).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var recycleStatus = MountedMapRemoval.Recycle(owner, paths.Where(removedPaths.Contains).ToArray(),
+                    path => removed.SelectMany(source => MountedMapRemoval.GolArtifacts(source, path,
+                        _settings?.Current.GeoDeskCacheDirectory)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+                return $"已移除 {removed.Count} 项。{recycleStatus}" + string.Join("；", failures);
+            }
+            return $"已移除 {removed.Count} 项。" + string.Join("；", failures);
         });
     }
 
@@ -303,7 +346,12 @@ public partial class PbfMapPanel : UserControl
                 Status.Text = $"{item.Stage} · {item.Message}";
         });
         string result;
-        try { result = await work(progress, operation.Token); }
+        try
+        {
+            result = await work(progress, operation.Token);
+            if (_settings is not null) await UnifiedMapActions.Application.RefreshMapRegistryAsync(_settings);
+            Refresh();
+        }
         catch (OperationCanceledException) { result = "操作已取消，已验证的数据库仍可使用。"; }
         catch (Exception error) { result = $"操作失败：{error.Message}"; }
         finally
@@ -314,8 +362,6 @@ public partial class PbfMapPanel : UserControl
             Progress.IsIndeterminate = false;
             Progress.Visibility = Visibility.Collapsed;
         }
-        if (_settings is not null) await UnifiedMapActions.Application.RefreshMapRegistryAsync(_settings);
-        Refresh();
         Status.Text = result;
     }
 

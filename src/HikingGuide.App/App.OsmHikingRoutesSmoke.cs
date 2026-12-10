@@ -28,6 +28,28 @@ public partial class App
             var catalog = new PbfMapCatalog(Path.Combine(root, "pbf-map-catalog.json"), new GeoDeskTool(GeoDeskTool.DefaultPath));
             var index = HikingRouteIndex.ForDataDirectory(root);
             var library = index.Read(catalog.Read().Sources);
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_OSM_HIKING_REBUILT_TEST") == "1")
+            {
+                var rebuiltPanel = window.OsmHikingRoutes;
+                var rebuiltTree = (TreeView)rebuiltPanel.FindName("Routes");
+                var rebuiltQuery = (TextBox)rebuiltPanel.FindName("Query");
+                window.ProjectPanel.SelectedIndex = 1;
+                await WaitFor(() => rebuiltTree.Items.Count > 0, "新建索引没有出现在路线目录。", 15);
+                checks["新建索引显示在路线目录"] = library.Length > 0 && rebuiltTree.Items.Count > 0;
+                diagnostics["路线总数"] = library.Length;
+                var named = library.FirstOrDefault(route => route.Id == 1281208) ?? library.First(route => route.Named);
+                rebuiltQuery.Text = named.Name;
+                await WaitFor(() => rebuiltTree.Items.Cast<OsmHikingRoutesPanel.RouteNode>().Any(row => row.Route?.Id == named.Id),
+                    "新建索引无法通过名称搜索。", 15);
+                checks["能查到新提取的命名路线"] = true;
+                diagnostics["路线样例"] = named.Name;
+                await T10ManualLayoutAsync(window);
+                await CaptureT10ElementAsync(rebuiltPanel, Brushes.White, Path.Combine(folder, "全国GOL路线索引.png"));
+                await File.WriteAllTextAsync(output, JsonSerializer.Serialize(new { Passed = true, Checks = checks, Diagnostics = diagnostics },
+                    new JsonSerializerOptions { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+                window.ApproveAutomationClose();
+                return true;
+            }
             bool extra = Environment.GetEnvironmentVariable("HIKINGGUIDE_OSM_HIKING_EXTRA") == "1";
             if (extra && DemCatalog.Databases.FirstOrDefault() is { } dem)
                 GlobalSettingsService.Current.Terrain3D = (GlobalSettingsService.Current.Terrain3D ?? new()) with { TerrainDemDatabaseId = dem.Id };
@@ -141,9 +163,10 @@ public partial class App
             checks["简体关键词可搜索麦理浩径"] = true;
             if (Environment.GetEnvironmentVariable("HIKINGGUIDE_OSM_STITCH_TEST") == "1")
             {
-                foreach (var (name, relation, count) in new[]
+                foreach (var (name, relation, mainCount, branchCount) in new[]
                 {
-                    ("广州刘香线", 19324348L, 1), ("广州龙渔线", 19033339L, 3), ("广州凤凰山花", 19629325L, 1)
+                    ("广州刘香线", 19324348L, 1, 0), ("广州龙渔线", 19033339L, 3, 1),
+                    ("广州凤凰山花", 19629325L, 1, 0), ("广东白卡莲银", 19121145L, 1, 1)
                 })
                 {
                     query.Text = name;
@@ -155,12 +178,25 @@ public partial class App
                     await WaitFor(async () =>
                     {
                         var features = await Preview();
+                        int Count(bool isMain) => features.EnumerateArray()
+                            .Where(feature => feature.GetProperty("properties").GetProperty("main").GetBoolean() == isMain)
+                            .Sum(feature => feature.GetProperty("geometry").GetProperty("coordinates").GetArrayLength());
                         return main.DisplayedProperties.Any(row => row.Name == "路线名称" && row.Value == name) &&
-                            main.DisplayedProperties.Any(row => row.Name == "连续路段" && row.Value == count.ToString()) &&
-                            features.EnumerateArray().Sum(feature =>
-                                feature.GetProperty("geometry").GetProperty("coordinates").GetArrayLength()) == count;
+                            main.DisplayedProperties.Any(row => row.Name == "连续路段" && row.Value == (mainCount + branchCount).ToString()) &&
+                            Count(true) == mainCount && Count(false) == branchCount;
                     }, $"{name}的属性或地图预览段数与预期不符。", 12);
-                    checks[$"{name}属性与地图均为 {count} 段"] = true;
+                    checks[$"{name}地图预览包含 {mainCount} 段主线和 {branchCount} 段支线"] = true;
+                    if (relation != 19121145) continue;
+                    var fork = index.LoadGeometry(item.Route!);
+                    var dialog = new OsmHikingRouteExportOptions(item.Route!, fork, false) { Owner = window };
+                    dialog.Show();
+                    await T10ManualLayoutAsync(dialog);
+                    var choices = FavoritesPanel.Descendants<CheckBox>(dialog).Where(box => box.Tag is string).ToArray();
+                    checks["广东白卡莲银导出弹窗可分别选择主线和支线"] =
+                        choices.Select(box => (string)box.Tag).ToHashSet().SetEquals(["", "spur"]) &&
+                        choices.All(box => box.IsChecked == true);
+                    await CaptureT10ClientAsync(dialog, Path.Combine(folder, "白卡莲银主线和支线.png"));
+                    dialog.Close();
                 }
             }
             query.Text = route.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);

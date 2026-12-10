@@ -242,7 +242,8 @@ public sealed class ProjectFileService : IProjectFileService
                 project.MediaBlobs.Add(blob);
             }
             Populate(project.MediaAttachments, media.Attachments);
-            Populate(project.ExternalMediaReferences, media.ExternalReferences);
+            Populate(project.ExternalMediaReferences, media.ExternalReferences.Where(reference =>
+                reference.SourceKind != "PlainUrl" || !TrackFiles.KmlMediaReferenceExtractor.IsKmlNamespace(reference.Url)));
 
             new GuideStructureService().CheckPositions(project);
 

@@ -64,8 +64,8 @@ public sealed class ProjectValidator
         foreach (var blob in project.MediaBlobs)
         {
             if (blob.Id == Guid.Empty || blob.StoredPath != $"media/originals/{blob.Id:D}{blob.FileExtension}" ||
-                blob.FileExtension is not (".jpg" or ".png" or ".webp") ||
-                blob.MimeType is not ("image/jpeg" or "image/png" or "image/webp") ||
+                (blob.FileExtension, blob.MimeType) is not ((".jpg", "image/jpeg") or (".png", "image/png") or
+                    (".webp", "image/webp") or (".gif", "image/gif") or (".bmp", "image/bmp") or (".tiff", "image/tiff")) ||
                 blob.ByteLength <= 0 || blob.Width <= 0 || blob.Height <= 0 ||
                 blob.Sha256.Length != 64 || !blob.Sha256.All(Uri.IsHexDigit))
                 result.Errors.Add("项目图片原图元数据无效。");

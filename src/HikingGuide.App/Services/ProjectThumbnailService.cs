@@ -56,9 +56,7 @@ public sealed class ProjectThumbnailService(ApplicationDataPaths paths, Thumbnai
 
     private byte[] Generate(byte[] original)
     {
-        using var input = new MemoryStream(original, writable: false);
-        var decoder = BitmapDecoder.Create(input, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-        BitmapSource image = ImageOrientationSupport.Apply(decoder.Frames[0]);
+        var image = ProjectPhotoDecoder.Decode(original);
         var ratio = Math.Min(1d, (double)_profile.MaximumSidePixels / Math.Max(image.PixelWidth, image.PixelHeight));
         if (ratio < 1) image = new TransformedBitmap(image, new ScaleTransform(ratio, ratio));
         var encoder = new PngBitmapEncoder();

@@ -271,7 +271,7 @@ internal static class LocalTrackOperations
                         }
                         extension = extension.TrimStart('.').ToLowerInvariant() switch
                         {
-                            "png" => ".png", "webp" => ".webp", "gif" => ".gif", "bmp" => ".bmp", _ => ".jpg"
+                            "png" => ".png", "webp" => ".webp", "gif" => ".gif", "bmp" => ".bmp", "tiff" => ".tiff", _ => ".jpg"
                         };
                         RequireRealPath(outputRoot);
                         Directory.CreateDirectory(folder);

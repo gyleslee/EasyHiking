@@ -3,7 +3,7 @@ export const defaultLine = Object.freeze({width:3,opacity:.82,lineStyle:"solid",
 export const defaultTrackDisplay = Object.freeze({"selectedColor":"#FD9700","selected":{"width":8,"opacity":0.9,"lineStyle":"dashdot","outlineWidth":1,"arrows":true,"endpoints":"both","endpointSize":7,"endpointMinZoom":9,"showEndpointText":true},"mainGuide":{"width":7,"opacity":1,"lineStyle":"solid","outlineWidth":0.5,"arrows":true,"endpoints":"both","endpointSize":6,"endpointMinZoom":11,"showEndpointText":true},"ordinary":{"width":5,"opacity":0.9,"lineStyle":"solid","outlineWidth":0,"arrows":true,"endpoints":"both","endpointSize":5,"endpointMinZoom":12,"showEndpointText":true}});
 const pickedTrackLayers = {
  project: ["track-outline-selected","tracks-selected","track-direction-arrows"],
- local: ["local-track-preview-line","local-track-preview-points"],
+ local: ["local-track-preview-line","local-track-selected-outline","local-track-selected","local-track-preview-points"],
  osm: ["osm-hiking-route-outline","osm-hiking-route-main","osm-hiking-route-branches"]
 };
 export const trackDash = style => ({dash:[3,2],dot:[.15,2.2],dashdot:[3,2,.15,2]})[style] || null;
@@ -57,7 +57,22 @@ export class TrackDisplay {
   }
   m.setFilter("track-direction-arrows",["all",["==",["get","arrowsAllowed"],true],["any",...Object.keys(filters).filter(k=>s[k].arrows).map(k=>filters[k])]]);
   m.setPaintProperty("track-direction-arrows","line-opacity",["case",filters.selected,s.selected.opacity,filters.mainGuide,s.mainGuide.opacity,s.ordinary.opacity]);
+  this.applyLocalSelectionStyle();
   this.reorder();
+ }
+ applyLocalSelectionStyle(){
+  const m=this.map, style=this.styles.selected, color=this.styles.selectedColor;
+  if(!m.getLayer("local-track-selected"))return;
+  m.setPaintProperty("local-track-selected","line-color",color);
+  m.setPaintProperty("local-track-selected","line-width",style.width);
+  m.setPaintProperty("local-track-selected","line-opacity",style.opacity);
+  m.setPaintProperty("local-track-selected","line-dasharray",trackDash(style.lineStyle));
+  m.setPaintProperty("local-track-selected-outline","line-color",contrast(color));
+  m.setPaintProperty("local-track-selected-outline","line-width",style.outlineWidth);
+  m.setPaintProperty("local-track-selected-outline","line-gap-width",style.width);
+  m.setPaintProperty("local-track-selected-outline","line-opacity",style.opacity);
+  m.setPaintProperty("local-track-selected-outline","line-dasharray",
+   style.outlineWidth>0?trackDash(style.lineStyle)?.map(n=>n*style.width/style.outlineWidth)??null:null);
  }
  prioritize(layer){
   if(!Object.hasOwn(pickedTrackLayers,layer)||this.topTrackLayer===layer)return;

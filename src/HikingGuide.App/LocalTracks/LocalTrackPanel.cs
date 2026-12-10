@@ -24,8 +24,11 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
 {
     private const double DefaultFolderWidth = 168.2;
     private sealed record ColumnState(string Header, int Index, double Width, bool Visible, ListSortDirection? Sort);
+    private const double DefaultVisibilityWidth = 42;
+
     private sealed class PanelState
     {
+        public double VisibilityColumnWidth { get; set; } = DefaultVisibilityWidth;
         public List<string> Roots { get; set; } = [];
         public List<string> Expanded { get; set; } = [];
         public string? Left { get; set; }
@@ -57,7 +60,6 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private ILookup<string, TrackFolder> _children = Array.Empty<TrackFolder>().ToLookup(folder => folder.Path);
     private CancellationTokenSource? _job;
     private CancellationTokenSource? _preview;
-    private DataGrid? _previewList;
     private readonly HashSet<string> _selectedFolderPaths = new(LocalTrackIndex.Paths);
     private string? _folderAnchor;
     private bool _selectingFolders;
@@ -68,9 +70,6 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private bool _needsScan;
     private bool _updating;
     private bool _disposed;
-    private Point _dragOrigin;
-    private bool _canDrag;
-    private TrackIndexRow[] _dragRows = [];
 
     internal LocalTrackPanel(MainViewModel main)
     {
@@ -89,6 +88,8 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
         BuildLayout();
         RestoreColumns(_a, _state.A);
         RestoreColumns(_b, _state.B);
+        if (double.IsFinite(_state.VisibilityColumnWidth))
+            _a.Columns[0].Width = Math.Clamp(_state.VisibilityColumnWidth, 28, 300);
         CopyColumnLayout(_a, _b);
         _refresh.Tick += (_, _) => { _refresh.Stop(); StartScan(); };
         _periodic.Tick += (_, _) => { if (_state.Roots.Count != 0) QueueScan(); };
@@ -172,7 +173,10 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
         BindGrid(_a);
         BindGrid(_b);
         _columnSave.Tick += (_, _) => { _columnSave.Stop(); SaveState(); };
+        _rowDragTimer.Tick += (_, _) => UpdateRowDrag();
         IsVisibleChanged += (_, _) => { if (!IsVisible) _ = ClearPreviewAsync(); };
+        _main.Map.LocalTrackPicked += OnLocalTrackPicked;
+        _main.Map.PropertyChanged += OnLocalMapPropertyChanged;
         ResetWatchers();
         QueueScan();
     }
@@ -274,6 +278,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
             var snapshot = await Task.Run(() => _index.ScanAsync(roots, progress, token), token);
             token.ThrowIfCancellationRequested();
             _snapshot = snapshot;
+            await RefreshMountedTrackRowsAsync();
             UpdateFolders();
             ResetWatchers();
             SetStatus($"{snapshot.Files.Length} 个轨迹文件 · 解析 {snapshot.Parsed} · 缓存 {snapshot.Reused} · {clock.Elapsed.TotalSeconds:0.0} 秒",
@@ -471,8 +476,8 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
             if (right) SetItems(_b, FilterTracks(_rightSearch, _state.Right));
         }
         finally { _updating = false; }
-        if (_previewList is { } previewList && (left && previewList == _a || right && previewList == _b) &&
-            previewList.SelectedItems.Count == 0)
+        if (_previewGrid is { } previewGrid && (left && previewGrid == _a || right && previewGrid == _b) &&
+            previewGrid.SelectedItems.Count == 0)
             _ = ClearPreviewAsync();
     }
 
@@ -535,6 +540,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private void SaveState()
     {
         if (_updating) return;
+        _state.VisibilityColumnWidth = _a.Columns[0].Width.Value;
         _state.A = Columns(_a); _state.B = Columns(_b);
         var widths = _layout.ColumnDefinitions.Where((_, index) => index % 2 == 0).Select(column => column.ActualWidth).ToArray();
         if (_state.SplitWidthsAdjusted && widths.All(width => width > 0)) _state.Widths = widths;
@@ -557,6 +563,9 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
         foreach (var watcher in _watchers) watcher.Dispose();
         _job?.Cancel();
         _preview?.Cancel();
+        _main.Map.LocalTrackPicked -= OnLocalTrackPicked;
+        _main.Map.PropertyChanged -= OnLocalMapPropertyChanged;
+        EndRowDrag();
         SaveState();
     }
 }

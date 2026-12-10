@@ -63,15 +63,11 @@ internal sealed partial class LocalTrackPanel
         var rows = Selection(grid);
         var opposite = ReferenceEquals(grid, _a) ? _state.Right : _state.Left;
         if (rows.Length == 0) return menu;
-        var projects = _main.LocalTrackProjectTargets();
-        AddItem(menu, "导入到当前项目", () => ImportAsync(rows, projects.FirstOrDefault(project => project.Current)?.Id),
-            projects.Any(project => project.Current));
-        AddItem(menu, "导入到项目...", () =>
-        {
-            var selected = PickItem("导入到项目", projects, nameof(ViewModels.MainViewModel.LocalTrackProjectTarget.Label),
-                projects.FirstOrDefault(project => project.Current));
-            return selected is null ? Task.CompletedTask : ImportAsync(rows, selected.Id);
-        }, projects.Length > 0);
+        AddItem(menu, "在地图上显示", () => SetTrackVisibilityAsync(rows, true, fit: true));
+        AddItem(menu, "在地图上隐藏", () => SetTrackVisibilityAsync(rows, false, fit: false),
+            rows.Any(row => row.ShownOnMap || _transientTracks.Any(item => LocalTrackIndex.Paths.Equals(item.Path, row.Path))));
+        menu.Items.Add(new Separator());
+        AddProjectImports(menu, rows);
         menu.Items.Add(new Separator());
         AddItem(menu, "移动到旁边区域文件夹", () => TransferAsync(rows, opposite!, false), opposite is not null);
         AddItem(menu, "复制到旁边区域文件夹", () => TransferAsync(rows, opposite!, true), opposite is not null);
@@ -83,6 +79,19 @@ internal sealed partial class LocalTrackPanel
         AddItem(menu, "删除轨迹（移动到回收站）", () => DeleteRowsAsync(rows));
         AddItem(menu, "打开所在文件夹", () => OpenExplorerAsync(rows[0].Folder), rows.Length == 1);
         return menu;
+    }
+
+    private void AddProjectImports(ContextMenu menu, TrackIndexRow[] rows)
+    {
+        var projects = _main.LocalTrackProjectTargets();
+        AddItem(menu, "导入到当前项目", () => ImportAsync(rows, projects.FirstOrDefault(project => project.Current)?.Id),
+            projects.Any(project => project.Current));
+        AddItem(menu, "导入到项目...", () =>
+        {
+            var selected = PickItem("导入到项目", projects, nameof(ViewModels.MainViewModel.LocalTrackProjectTarget.Label),
+                projects.FirstOrDefault(project => project.Current));
+            return selected is null ? Task.CompletedTask : ImportAsync(rows, selected.Id);
+        }, projects.Length > 0);
     }
 
     private void Mount()
@@ -260,7 +269,7 @@ internal sealed partial class LocalTrackPanel
                 await System.Windows.Threading.Dispatcher.Yield();
             }
             QueueScan();
-            await ClearPreviewAsync();
+            await SetTrackVisibilityAsync(rows.Where(row => !File.Exists(row.Path)).ToArray(), false, fit: false);
             ShowBatch($"已移到回收站 {deleted} 个，未处理 {rows.Length - deleted - errors.Count} 个。", errors);
         });
     }
@@ -363,14 +372,17 @@ internal sealed partial class LocalTrackPanel
             else errors.AddRange(result.Errors.Select(error => error.Message));
         }
         await LocalTrackOperations.PromptImageExportAsync(sources, _ => rows[0].Folder, token: token);
-        var grid = _previewList;
-        if (grid is not null)
+        foreach (var row in rows)
         {
-            var preview = Selection(grid).Select(row => File.Exists(row.Path)
-                ? row : row with { Path = Path.ChangeExtension(row.Path, ".kmz") })
-                .Where(row => File.Exists(row.Path)).ToArray();
-            await PreviewAsync(preview, grid, fit: false);
+            _previewCache.Remove(row.Path);
+            var replacement = Path.ChangeExtension(row.Path, ".kmz");
+            if (File.Exists(row.Path) || !File.Exists(replacement)) continue;
+            var updated = new TrackIndexRow(replacement, row.Bytes, row.Stamp, row.Stats, row.Error) { ShownOnMap = row.ShownOnMap };
+            if (_visibleTracks.Remove(row.Path)) _visibleTracks[replacement] = updated;
+            _transientTracks = _transientTracks.Select(item => LocalTrackIndex.Paths.Equals(item.Path, row.Path) ? updated : item).ToArray();
+            if (LocalTrackIndex.Paths.Equals(_pickedPath, row.Path)) _pickedPath = replacement;
         }
+        await RefreshMapTracksAsync([]);
         QueueScan();
         ShowBatch($"读取了 {sources.Count} 个轨迹文件的标注。", errors);
     });

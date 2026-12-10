@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using HikingGuide.Application.Maps;
 using HikingGuide.Infrastructure.Maps.Themes;
 using Microsoft.Win32;
@@ -12,16 +13,24 @@ public partial class VectorThemePanel : UserControl
     private ThemeRegistry? _registry;
     private IGlobalSettingsService? _settings;
     private bool _updating;
+    private bool _themeSelectionPending;
     private string? _themeDependencyError;
     private Guid? _requestedConfiguration;
     private readonly Dictionary<string, bool> _options = [];
-    private MapsforgeTheme? SelectedTheme => Library.SelectedItem as MapsforgeTheme;
-    private MapChoice? SelectedConfiguration => Configurations.SelectedItem as MapChoice;
+    private MapsforgeTheme? SelectedTheme => Library.SelectedItems.Count == 1 ? Library.SelectedItem as MapsforgeTheme : null;
+    private MapChoice? SelectedConfiguration => Configurations.SelectedItems.Count == 1 ? Configurations.SelectedItem as MapChoice : null;
     private string Mode => Modes.SelectedValue as string ?? SelectedTheme?.DefaultMode ?? "";
 
     public VectorThemePanel()
     {
         InitializeComponent();
+        Library.AddHandler(MouseLeftButtonUpEvent, new MouseButtonEventHandler((_, _) =>
+            Dispatcher.BeginInvoke(FinishThemeSelection)), handledEventsToo: true);
+        Library.LostMouseCapture += (_, _) =>
+        {
+            if (Mouse.LeftButton == MouseButtonState.Released)
+                Dispatcher.BeginInvoke(FinishThemeSelection);
+        };
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible && _settings is not null)
@@ -40,6 +49,7 @@ public partial class VectorThemePanel : UserControl
         if (Configurations.Items.OfType<MapChoice>().FirstOrDefault(c => c.Id == id) is { } config)
         {
             _requestedConfiguration = null;
+            Configurations.UnselectAll();
             Configurations.SelectedItem = config;
         }
     }
@@ -108,6 +118,7 @@ public partial class VectorThemePanel : UserControl
         if (_registry is null || _updating) return;
         var bound = SelectedConfiguration is { } config ? _registry.GetExplicitBinding(config.Id) : null;
         _updating = true;
+        Library.UnselectAll();
         Library.SelectedItem = _registry.Themes.FirstOrDefault(t => t.Id == bound?.ThemeId) ??
             Library.Items.OfType<MapsforgeTheme>().FirstOrDefault();
         RefreshTheme(bound?.Mode, bound?.Options);
@@ -125,7 +136,7 @@ public partial class VectorThemePanel : UserControl
         _themeDependencyError = null;
         if (SelectedTheme is not { } theme)
         {
-            Information.Text = "主题库为空。";
+            Information.Text = Library.SelectedItems.Count > 1 ? "已选中多个主题。" : "主题库为空。";
             Modes.ItemsSource = null;
             Categories.Children.Clear();
             return;
@@ -189,14 +200,32 @@ public partial class VectorThemePanel : UserControl
         }
     }
 
-    private void SelectConfiguration(object sender, SelectionChangedEventArgs e) => LoadConfiguration();
+    private void SelectConfiguration(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updating) return;
+        if (Configurations.SelectedItems.Count > 1)
+        {
+            Status.Text = $"已选中 {Configurations.SelectedItems.Count} 张地图。请选择一个主题进行应用。";
+            return;
+        }
+        LoadConfiguration();
+    }
     private void SelectTheme(object sender, SelectionChangedEventArgs e)
     {
         if (_updating) return;
+        _themeSelectionPending = true;
+        if (Mouse.LeftButton == MouseButtonState.Released) FinishThemeSelection();
+    }
+
+    private void FinishThemeSelection()
+    {
+        if (!_themeSelectionPending || _updating) return;
+        _themeSelectionPending = false;
         _updating = true;
         try { RefreshTheme(); }
         finally { _updating = false; }
-        Apply();
+        if (SelectedTheme is not null) Apply();
+        else if (Library.SelectedItems.Count > 1) Status.Text = "已选中多个主题。应用、编辑或移除时请选择一个主题。";
     }
     private void SelectMode(object sender, SelectionChangedEventArgs e)
     {
@@ -219,6 +248,7 @@ public partial class VectorThemePanel : UserControl
 
     private void OpenEditor(object sender, RoutedEventArgs e)
     {
+        if (Library.SelectedItems.Count > 1 || Configurations.SelectedItems.Count > 1) return;
         if (System.Windows.Application.Current.MainWindow is not MainWindow main || _registry is null || _settings is null) return;
         var theme=SelectedTheme;
         var mode=Mode;
@@ -247,14 +277,17 @@ public partial class VectorThemePanel : UserControl
 
     private void Apply(bool rememberCategories = false)
     {
-        if (SelectedTheme is not { } theme || SelectedConfiguration is not { SupportsTheme: true } config)
+        var targets = Configurations.SelectedItems.OfType<MapChoice>().Where(map => map.SupportsTheme).ToArray();
+        if (SelectedTheme is not { } theme || targets.Length == 0)
         { Status.Text = "请选择主题和可应用主题的地图。"; return; }
         if (_themeDependencyError is { } error) { Status.Text = error + " 可在此移除此个人主题。"; return; }
         Run(() =>
         {
-            _registry!.SetBinding(config.Id, new(theme.Id, Mode, new(_options)), rememberCategories);
+            foreach (var target in targets)
+                _registry!.SetBinding(target.Id, new(theme.Id, Mode, new(_options)), rememberCategories);
             _settings!.NotifyMapSettingsChanged();
-            Status.Text = $"「{config.Name}」已应用「{theme.Name}」。";
+            Status.Text = targets.Length == 1 ? $"「{targets[0].Name}」已应用「{theme.Name}」。" :
+                $"已为 {targets.Length} 张地图应用「{theme.Name}」。";
         });
     }
 

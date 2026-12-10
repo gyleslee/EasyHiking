@@ -73,7 +73,7 @@ public partial class OsmHikingRoutesPanel : UserControl
                 sources = sources.OrderBy(source => ranks.GetValueOrDefault(source.Id, int.MaxValue)).ToArray();
                 var states = sources.Select(source => Index.Status(source)).ToArray();
                 foreach (var source in sources.Zip(states).Where(pair => pair.Second.Status is
-                    HikingRouteIndex.SourceChangedStatus or HikingRouteIndex.RegionRulesChangedStatus))
+                    HikingRouteIndex.MissingIndexStatus or HikingRouteIndex.SourceChangedStatus or HikingRouteIndex.RegionRulesChangedStatus))
                     Index.Queue(source.First);
                 return (Sources: sources, States: states, Library: Index.Read(sources, request.Token));
             }, request.Token);

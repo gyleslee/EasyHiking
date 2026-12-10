@@ -95,17 +95,80 @@ public partial class App
             for(var step=1;step<=4;step++){await web.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent",JsonSerializer.Serialize(new{type="mouseMoved",x=80+step*20,y=160+step*8,button="left",buttons=1}));await Task.Delay(40);}
             await web.CoreWebView2.CallDevToolsProtocolMethodAsync("Input.dispatchMouseEvent","{\"type\":\"mouseReleased\",\"x\":160,\"y\":192,\"button\":\"left\",\"buttons\":0,\"clickCount\":1}");await Task.Delay(250);
             checks["拖动地图自动隐藏图片弹窗"]=(await JS("document.querySelectorAll('.maplibregl-popup-content').length")).GetInt32()==0;
-            main.RunMapMarkerSelectionForAutomation(remote.Id);_=owner.Dispatcher.BeginInvoke(()=>main.OpenMarkerMediaForAutomation());
+            async Task<bool> ViewerCentered(Waypoint marker)
+            {
+                var state = await JS("window.hikingGuideMarkerDisplayTest.viewer()");
+                var center = state.GetProperty("center");
+                return state.GetProperty("id").GetString() == marker.Id.ToString("D") &&
+                    !state.GetProperty("hasPopup").GetBoolean() && state.GetProperty("highlighted").GetBoolean() &&
+                    Math.Abs(center.GetProperty("lat").GetDouble() - marker.Latitude) < .00001 &&
+                    Math.Abs(center.GetProperty("lng").GetDouble() - marker.Longitude) < .00001 &&
+                    Math.Abs(state.GetProperty("zoom").GetDouble() - 16) < .0001;
+            }
+            const string openPopupImage = "document.querySelector('.maplibregl-popup-content button:not(.maplibregl-popup-close-button)').click();true";
+            await JS($"window.hikingGuide3DTest.at([113.2613,24.4816],16);window.hikingGuideMarkerDisplayTest.popup('{remote.Id:D}');true");
+            await JS(openPopupImage);
             await Wait(()=>Task.FromResult(Windows.OfType<FavoriteImageViewerWindow>().Any(w=>w.PhotoReadyForAutomation)),"网络图片未直接打开查看器");var viewer=Windows.OfType<FavoriteImageViewerWindow>().First();
+            await Wait(() => ViewerCentered(remote), "打开项目图片后未关闭弹窗或未居中高亮");
+            checks["项目图片打开后关闭原弹窗且居中高亮"] = true;
+            var controls = FavoritesPanel.Descendants<WrapPanel>(viewer).First();
+            checks["查看器默认宽度按按钮栏收紧"] = viewer.ActualWidth < 850 &&
+                controls.Children.OfType<System.Windows.FrameworkElement>().All(child =>
+                    Math.Abs(child.TranslatePoint(new System.Windows.Point(0, child.ActualHeight / 2), controls).Y -
+                        controls.ActualHeight / 2) < 5);
+            static void ClickNavigation(FavoriteImageViewerWindow window, string name)
+            {
+                var button = FavoritesPanel.Descendants<Button>(window).Single(item => Equals(item.Content, name));
+                button.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+            }
             var pointImages=FavoritesPanel.Descendants<ComboBox>(viewer).First();checks["当前标注多图仍用下拉框"]=pointImages.Items.Count==2;pointImages.SelectedIndex=1;await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.Title.Contains("2/2")),"同标注第二张图片未显示");checks["下拉切图不切换标注"]=viewer.GroupTitleForAutomation.StartsWith(remote.Name!);
-            viewer.NavigateForAutomation(-1);await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.GroupTitleForAutomation.StartsWith(local.Name!)),"未切换到上一有图标注");checks["上一个有图标注且跳过空点"]=!viewer.PreviousEnabledForAutomation;
+            ClickNavigation(viewer, "上一张");await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.GroupTitleForAutomation.StartsWith(local.Name!)),"未切换到上一有图标注");checks["上一个有图标注且跳过空点"]=!viewer.PreviousEnabledForAutomation;
+            await Wait(() => ViewerCentered(local), "上一张未移动并高亮地图标注");
+            checks["项目图片上一张居中高亮"] = true;
             viewer.NavigateForAutomation(1);await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.GroupTitleForAutomation.StartsWith(remote.Name!)),"未回到网络图片标注");viewer.NavigateForAutomation(1);await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.GroupTitleForAutomation.StartsWith(nextPhoto.Name!)),"未到下一个有图标注");checks["下一个有图标注且不跨轨迹"]=!viewer.NextEnabledForAutomation;
+            await Wait(() => ViewerCentered(nextPhoto), "下一张未移动并高亮地图标注");
+            checks["项目图片下一张居中高亮"] = true;
             viewer.NavigateForAutomation(-1);await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.GroupTitleForAutomation.StartsWith(remote.Name!)),"未切回中间图片标注");
             var choice=FavoritesPanel.Descendants<ComboBox>(viewer).First();checks["图片下拉字号及垂直居中"]=choice.FontSize<=14&&choice.Height>=28&&choice.VerticalContentAlignment==System.Windows.VerticalAlignment.Center;
             var zoom=viewer.ZoomForAutomation;viewer.ZoomForTest(1.25);checks["复用放大缩小旋转"]=viewer.ZoomForAutomation>zoom;viewer.RotateForTest(90);checks["旋转生效"]=viewer.RotationForAutomation==90;checks["查看器有另存为"]=FavoritesPanel.Descendants<Button>(viewer).Any(b=>b.Content?.ToString()=="另存为…");await CaptureT10ClientAsync(viewer,Path.Combine(folder,"marker-image-viewer.png"));viewer.Close();await Task.Delay(300);checks["查看后自动加入项目"]=main.MapContextProject!.MediaAttachments.Any(a=>a.OwnerId==remote.Id);
             var decoded=await Task.Run(()=>FavoriteImageService.Decode(bytes));foreach(var ext in new[]{".jpg",".png"}){var encoded=await Task.Run(()=>ImageSaveService.Encode(decoded,ext));await File.WriteAllBytesAsync(Path.Combine(folder,"另存为测试"+ext),encoded);using var read=SkiaSharp.SKBitmap.Decode(encoded);checks[$"导出{ext}可解码"]=read.Width==320&&read.Height==220;}
             await JS("window.hikingGuideMarkerDisplayTest.closePopup();true");
             var imageA=new FavoriteImageViewItem("收藏图A",token=>Task.FromResult(decoded));var imageB=new FavoriteImageViewItem("收藏图B",token=>Task.FromResult(decoded));var favoriteViewer=new FavoriteImageViewerWindow([imageA,imageB]){Owner=owner};favoriteViewer.Show();await Wait(()=>Task.FromResult(favoriteViewer.PhotoReadyForAutomation),"收藏查看器未就绪");favoriteViewer.NavigateForAutomation(1);await Task.Delay(150);checks["收藏点仍按图片切换"]=favoriteViewer.Title.Contains("2/2")&&favoriteViewer.Title.Contains("收藏图B");favoriteViewer.Close();
+            checks["关闭项目浏览器清除浏览高亮"] =
+                (await JS("window.hikingGuideMarkerDisplayTest.viewer().id")).ValueKind == JsonValueKind.Null;
+            var localAlbum = new HikingGuide.Application.TrackFiles.TrackImportResult { SourceFile = Path.Combine(folder, "local-album.kmz") };
+            var firstLocal = new Waypoint { Name = "轨迹文件起点图片", Latitude = 24.4804, Longitude = 113.2594 };
+            var lastLocal = new Waypoint { Name = "轨迹文件终点图片", Latitude = 24.4846, Longitude = 113.2666 };
+            localAlbum.Tracks.Add(albumTrack);
+            localAlbum.Waypoints.AddRange([lastLocal, firstLocal]);
+            localAlbum.MediaBlobs.Add(blob);
+            foreach (var marker in localAlbum.Waypoints)
+                localAlbum.MediaAttachments.Add(new() { OwnerId = marker.Id, OwnerType = MediaOwnerType.Waypoint,
+                    MediaBlobId = blob.Id, OriginalFileName = "本地验证.png" });
+            await main.Map.SetLocalTrackPreviewAsync([localAlbum], false);
+            await JS("window.hikingGuide3DTest.at([113.2594,24.4804],16);true");
+            const string findLocalButton = "[...document.querySelectorAll('.maplibregl-popup-content button')].find(button=>button.textContent==='查看标注图片')";
+            await Wait(async () => (await JS($"window.hikingGuideOfflineTest.click(113.2594,24.4804);!!({findLocalButton})")).GetBoolean(),
+                "轨迹管理的图片标注弹窗未打开");
+            await JS($"({findLocalButton}).click();true");
+            await Wait(() => Task.FromResult(Windows.OfType<FavoriteImageViewerWindow>().Any(item => item.PhotoReadyForAutomation)),
+                "轨迹管理图片浏览器未打开");
+            var trackViewer = Windows.OfType<FavoriteImageViewerWindow>().Single();
+            await Task.Delay(500);
+            diagnostics.Add(new { LocalViewer = trackViewer.GroupTitleForAutomation, Expected = firstLocal.Id,
+                Map = await JS("window.hikingGuideMarkerDisplayTest.viewer()") });
+            await Wait(() => ViewerCentered(firstLocal), "轨迹管理图片打开时未关闭弹窗并居中高亮");
+            checks["轨迹管理图片打开后关闭原弹窗且居中高亮"] = !trackViewer.PreviousEnabledForAutomation;
+            ClickNavigation(trackViewer, "下一张");
+            await Wait(() => ViewerCentered(lastLocal), "轨迹管理下一张未居中高亮");
+            checks["轨迹管理沿轨迹顺序切换标注"] =
+                trackViewer.GroupTitleForAutomation.StartsWith(lastLocal.Name!) && !trackViewer.NextEnabledForAutomation;
+            ClickNavigation(trackViewer, "上一张");
+            await Wait(() => ViewerCentered(firstLocal), "轨迹管理上一张未居中高亮");
+            trackViewer.Close();
+            await Wait(async () => (await JS("window.hikingGuideMarkerDisplayTest.viewer().id")).ValueKind == JsonValueKind.Null,
+                "关闭轨迹管理图片浏览器后仍有高亮");
+            await main.Map.SetLocalTrackPreviewAsync([], false);
             var dem=DemCatalog.Databases.First(d=>d.Status==HikingGuide.Infrastructure.Elevation.DemDatabaseStatus.Ready&&d.Name.Contains("Fathom",StringComparison.OrdinalIgnoreCase));GlobalSettingsService.Current.Terrain3D=new(){Enabled=true,TerrainDemDatabaseId=dem.Id,Exaggeration=1.5,DefaultPitch=55};await main.Map.ApplyGlobalMapLayersAsync(true);await Wait(async()=>(await JS("window.hikingGuide3DTest.inspect().effective")).GetBoolean(),"3D未就绪");await JS("window.hikingGuide3DTest.camera(55,120);true");await Task.Delay(1500);checks["3D标注图片仍显示"]=(await JS("window.hikingGuideMarkerDisplayTest.inspect().renderedThumbnails")).GetInt32()>0;await main.Map.CapturePreviewAsync(Path.Combine(folder,"markers-3d.png"));
             var about=new AboutWindow(){Owner=owner};about.Show();await Task.Delay(150);await CaptureT10ClientAsync(about,Path.Combine(folder,"29-about.png"));about.Close();
             main.MarkerDownloaderForAutomation=null;

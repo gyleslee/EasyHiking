@@ -7,6 +7,7 @@ using HikingGuide.Application.Maps;
 namespace HikingGuide.Infrastructure.Maps.GeoDesk;
 
 public sealed record GeoDeskQueryResult(IReadOnlyList<JsonElement> Features, bool Limited);
+internal sealed class GeoDeskQueryTimeoutException(string message, Exception inner) : IOException(message, inner);
 public sealed class GeoDeskQueryWorker(string executable) : IAsyncDisposable
 {
     public static string DefaultExecutable => Path.Combine(AppContext.BaseDirectory, "GeoDesk", "EasyHikingGeoDeskWorker.exe");
@@ -24,7 +25,7 @@ public sealed class GeoDeskQueryWorker(string executable) : IAsyncDisposable
 
     public async Task<GeoDeskQueryResult> QueryAsync(PbfMapSource source, VectorCoverage area,
         string query, int featureLimit, CancellationToken token, bool includeRouteMembers = false,
-        bool includeRoutingNodes = false)
+        bool includeRoutingNodes = false, bool allowSpatialRetry = false)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token, _lifetime.Token);
         token = linked.Token;
@@ -39,7 +40,7 @@ public sealed class GeoDeskQueryWorker(string executable) : IAsyncDisposable
             if (_failures.GetValueOrDefault(key) >= 2)
                 throw new IOException($"已隔离反复导致查询服务异常的数据源：{source.DisplayName}。请重新构建或换用已校验的 GOL。");
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(15));
+            deadline.CancelAfter(TimeSpan.FromSeconds(allowSpatialRetry ? 30 : 15));
             var accepted = false;
             try
             {
@@ -85,6 +86,8 @@ public sealed class GeoDeskQueryWorker(string executable) : IAsyncDisposable
             {
                 Stop();
                 if (token.IsCancellationRequested) token.ThrowIfCancellationRequested();
+                if (accepted && allowSpatialRetry && error is OperationCanceledException && deadline.IsCancellationRequested)
+                    throw new GeoDeskQueryTimeoutException($"GeoDesk 局部查询超时：{source.DisplayName}。", error);
                 if (accepted) _failures[key] = _failures.GetValueOrDefault(key) + 1;
                 throw new IOException(accepted
                     ? $"查询子进程异常或超时：{source.DisplayName}。原有地图及项目仍可使用。"

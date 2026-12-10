@@ -117,11 +117,15 @@ public sealed partial class MainViewModel
             {
                 if(!CanMove(step))return null;index+=step;var next=album[index];
                 if(_mapNodes.TryGetValue(next.Id,out var node))SelectNavigationNode(node,false);
+                _ = Map.SetPhotoViewerMarkerAsync(next);
                 return new($"{next.Name??"标注"}｜图片",Items(next));
             }
             var items=Items(marker);if(items.Count==0){StatusText="该标注没有图片。";return;}
             var viewer=new FavoriteImageViewerWindow(items,title:$"{marker.Name??"标注"}｜图片",navigate:Navigate,canNavigate:CanMove){Owner=System.Windows.Application.Current.MainWindow};
-            StatusText="同轨迹有图片标注已就绪。";viewer.ShowDialog();if(saved)RefreshProjectView();
+            await Map.SetPhotoViewerMarkerAsync(marker);
+            try { StatusText="同轨迹有图片标注已就绪。"; viewer.ShowDialog(); }
+            finally { await Map.SetPhotoViewerMarkerAsync(null); }
+            if(saved)RefreshProjectView();
         }
         catch(Exception error){_log.Error(error,"打开标注图片失败");_dialogs.ShowError("打开图片失败",error.Message);}
         finally{_markerViewerActive=false;}
@@ -132,10 +136,10 @@ public sealed partial class MainViewModel
         foreach(var attachment in project.MediaAttachments.Where(a=>a.OwnerId==marker.Id).OrderBy(a=>a.DisplayOrder))
         {
             var blob=project.MediaBlobs.First(b=>b.Id==attachment.MediaBlobId);
-            items.Add(new(attachment.OriginalFileName??"项目图片",async token=>{var bytes=await Task.Run(()=>_projectMedia.ReadOriginalAsync(blob,token),token);return await Task.Run(()=>FavoriteImageService.Decode(bytes),token);},attachment.DisplayOrder));
+            items.Add(new(attachment.OriginalFileName??"项目图片",async token=>{var bytes=await Task.Run(()=>_projectMedia.ReadOriginalAsync(blob,token),token);return await Task.Run(()=>ProjectPhotoDecoder.Decode(bytes),token);},attachment.DisplayOrder));
         }
         foreach(var reference in project.ExternalMediaReferences.Where(r=>r.OwnerId==marker.Id&&!project.MediaAttachments.Any(a=>a.OwnerId==marker.Id&&a.SourceReference==r.Url)).OrderBy(r=>r.DisplayOrder))
-            items.Add(new(reference.DisplayName??"网络图片",async token=>{var result=await Task.Run(()=>(MarkerDownloaderForAutomation??_externalMediaDownloader).DownloadAsync(reference.Url,cancellationToken:token),token);token.ThrowIfCancellationRequested();await SaveExternalToProjectAsync(project,reference,result);saved();return await Task.Run(async()=>FavoriteImageService.Decode(await File.ReadAllBytesAsync(result.CachePath,token)),token);},reference.DisplayOrder));
+            items.Add(new(reference.DisplayName??"网络图片",async token=>{var result=await Task.Run(()=>(MarkerDownloaderForAutomation??_externalMediaDownloader).DownloadAsync(reference.Url,cancellationToken:token),token);token.ThrowIfCancellationRequested();await SaveExternalToProjectAsync(project,reference,result);saved();return await Task.Run(async()=>ProjectPhotoDecoder.Decode(await File.ReadAllBytesAsync(result.CachePath,token)),token);},reference.DisplayOrder));
         return items;
     }
 }

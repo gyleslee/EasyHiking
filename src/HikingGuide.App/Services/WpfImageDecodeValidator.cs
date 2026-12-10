@@ -10,14 +10,15 @@ public sealed class WpfImageDecodeValidator : IImageDecodeValidator
     {
         try
         {
-            using var stream = new MemoryStream(bytes, writable: false);
-            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            var frame = decoder.Frames[0];
-            if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0) return false;
-            // CopyPixels asks WIC to decode pixels rather than trusting only a header.
+            var frame = ProjectPhotoDecoder.Decode(bytes);
+            if (frame.PixelWidth <= 0 || frame.PixelHeight <= 0 || frame.Format.BitsPerPixel <= 0) return false;
+            // Decode the entire frame in bounded chunks, including images accepted by their header.
             var stride = checked((frame.PixelWidth * frame.Format.BitsPerPixel + 7) / 8);
-            var pixels = new byte[checked(stride * frame.PixelHeight)];
-            frame.CopyPixels(pixels, stride, 0);
+            var rows = Math.Min(frame.PixelHeight, 32);
+            var pixels = new byte[checked(stride * rows)];
+            for (var y = 0; y < frame.PixelHeight; y += rows)
+                frame.CopyPixels(new System.Windows.Int32Rect(0, y, frame.PixelWidth,
+                    Math.Min(rows, frame.PixelHeight - y)), pixels, stride, 0);
             return true;
         }
         catch { return false; }

@@ -18,6 +18,9 @@ internal static partial class KmlMediaReferenceExtractor
     [GeneratedRegex("(^|[_:-])(photo|image|picture|media)(url|src|path)?($|[_:-])", RegexOptions.IgnoreCase)]
     private static partial Regex MediaFieldNames();
 
+    internal static bool IsKmlNamespace(string? value) => value is
+        "http://www.opengis.net/kml/2.2" or "https://www.opengis.net/kml/2.2";
+
     public static IReadOnlyList<KmlMediaReference> Extract(XElement placemark)
     {
         var output = new List<KmlMediaReference>();
@@ -25,6 +28,7 @@ internal static partial class KmlMediaReferenceExtractor
         void Add(string raw, string kind, string field, bool allowLocal, int? order = null, string? caption = null)
         {
             var value = WebUtility.HtmlDecode(raw).Trim();
+            if (kind == "PlainUrl" && IsKmlNamespace(value)) return;
             if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
             {
                 if (uri.Scheme is "http" or "https" && seen.Add("url:" + value))
@@ -67,6 +71,6 @@ internal static partial class KmlMediaReferenceExtractor
     {
         if (path.Length is < 1 or > 512 || path.StartsWith("//") || path.StartsWith('\\')) return false;
         var withoutQuery = path.Split('?', '#')[0];
-        return Path.GetExtension(withoutQuery).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp";
+        return ProjectImageInspector.IsImageExtension(Path.GetExtension(withoutQuery));
     }
 }

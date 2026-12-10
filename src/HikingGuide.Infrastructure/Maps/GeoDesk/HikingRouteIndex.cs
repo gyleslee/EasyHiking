@@ -23,12 +23,14 @@ public sealed record HikingRouteBuildStatus(Guid SourceId, string Status, int Co
 
 public sealed class HikingRouteIndex
 {
+    public const string MissingIndexStatus = "尚未建立索引";
     public const string SourceChangedStatus = "GOL 已更换，索引待更新";
     public const string RegionRulesChangedStatus = "地区归类规则已更新，索引待更新";
     private const string RegionRulesVersion = "routes-5";
     private static readonly ConcurrentDictionary<string, HikingRouteIndex> Instances = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim BuildGate = new(1);
-    private readonly ConcurrentDictionary<Guid, CancellationTokenSource> _requests = new();
+    private readonly ConcurrentDictionary<Guid, BuildRequest> _requests = new();
+    private readonly ConcurrentDictionary<Guid, byte> _removed = new();
     private readonly ConcurrentDictionary<Guid, HikingRouteBuildStatus> _statuses = new();
     private readonly string _database;
     private readonly string _worker;
@@ -51,11 +53,11 @@ public sealed class HikingRouteIndex
     {
         if (_statuses.TryGetValue(source.Id, out var status)) return status;
         if (!File.Exists(source.DatabasePath)) return new(source.Id, "GOL 文件不可用");
-        if (!File.Exists(_database)) return new(source.Id, "尚未建立索引");
+        if (!File.Exists(_database)) return new(source.Id, MissingIndexStatus);
         using var connection = Open();
         using var command = Command(connection, null, "SELECT stamp, count, elapsed, memory, fingerprint FROM source WHERE id = $id", ("$id", source.Id.ToString()));
         using var row = command.ExecuteReader();
-        if (!row.Read()) return new(source.Id, "尚未建立索引");
+        if (!row.Read()) return new(source.Id, MissingIndexStatus);
         int count = row.GetInt32(1);
         var file = new FileInfo(source.DatabasePath!);
         string storedStamp = row.GetString(0);
@@ -74,15 +76,22 @@ public sealed class HikingRouteIndex
             count, false, row.GetInt64(2), row.GetInt64(3));
     }
 
+    private sealed class BuildRequest
+    {
+        internal CancellationTokenSource Cancellation { get; } = new();
+        internal TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     public void Queue(PbfMapSource source)
     {
-        if (!File.Exists(source.DatabasePath)) return;
-        var request = new CancellationTokenSource();
-        if (!_requests.TryAdd(source.Id, request)) { request.Dispose(); return; }
+        if (!File.Exists(source.DatabasePath) || _removed.ContainsKey(source.Id)) return;
+        var request = new BuildRequest();
+        if (!_requests.TryAdd(source.Id, request)) { request.Cancellation.Dispose(); return; }
+        if (_removed.ContainsKey(source.Id)) Cancel(source.Id);
         Set(new(source.Id, "等待提取徒步路线", Running: true));
         _ = Task.Run(async () =>
         {
-            try { await BuildAsync(source, request.Token).ConfigureAwait(false); }
+            try { await BuildAsync(source, request.Cancellation.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) { Set(new(source.Id, "已取消，保留原索引")); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or SqliteException or ArgumentException or
                 InvalidOperationException or JsonException or System.ComponentModel.Win32Exception or NetTopologySuite.Geometries.TopologyException)
@@ -90,8 +99,9 @@ public sealed class HikingRouteIndex
             finally
             {
                 _requests.TryRemove(source.Id, out _);
-                request.Dispose();
-                Changed?.Invoke(this, EventArgs.Empty);
+                request.Cancellation.Dispose();
+                request.Completion.TrySetResult();
+                SourcesChanged();
             }
         });
     }
@@ -99,34 +109,34 @@ public sealed class HikingRouteIndex
     public void Cancel(Guid id)
     {
         if (_requests.TryGetValue(id, out var request))
-            try { request.Cancel(); } catch (ObjectDisposedException) { }
+            try { request.Cancellation.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     public void SourcesChanged() => Changed?.Invoke(this, EventArgs.Empty);
 
-    internal void ForgetSource(Guid id)
+    internal async Task ForgetSourceAsync(Guid id)
     {
-        Cancel(id);
+        _removed.TryAdd(id, 0);
+        if (_requests.TryGetValue(id, out var request))
+        {
+            Cancel(id);
+            await request.Completion.Task.ConfigureAwait(false);
+        }
+
         _statuses.TryRemove(id, out _);
         SourcesChanged();
-        _ = Task.Run(async () =>
+        await BuildGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            await BuildGate.WaitAsync().ConfigureAwait(false);
-            try
-            {
-                if (!File.Exists(_database)) return;
-                using var connection = Open();
-                using var transaction = connection.BeginTransaction();
-                Execute(connection, transaction, "DELETE FROM route_source WHERE source = $source", ("$source", id.ToString()));
-                Execute(connection, transaction, "DELETE FROM source WHERE id = $source", ("$source", id.ToString()));
-                RemoveUnreferenced(connection, transaction);
-                transaction.Commit();
-            }
-            catch (SqliteException) { }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-            finally { _statuses.TryRemove(id, out _); BuildGate.Release(); }
-        });
+            if (!File.Exists(_database)) return;
+            using var connection = Open();
+            using var transaction = connection.BeginTransaction();
+            Execute(connection, transaction, "DELETE FROM route_source WHERE source = $source", ("$source", id.ToString()));
+            Execute(connection, transaction, "DELETE FROM source WHERE id = $source", ("$source", id.ToString()));
+            RemoveUnreferenced(connection, transaction);
+            transaction.Commit();
+        }
+        finally { BuildGate.Release(); }
     }
 
     private void Set(HikingRouteBuildStatus status)
@@ -156,10 +166,13 @@ public sealed class HikingRouteIndex
                 var boundary = HikingRouteRegions.Read(feature);
                 if (boundary is not null) boundaries.Add(boundary);
             }
-            await Scan(worker, source, extent, "a[boundary=administrative][admin_level=2,3,4,5]", false, AcceptBoundary, token)
+            await Scan(worker, source, extent, "a[boundary=administrative][admin_level=2,3,4,5]", false, AcceptBoundary, token,
+                scanned => Set(new(source.Id, $"正在读取行政边界 · 已查询 {scanned:N0} 个分区", Running: true)))
                 .ConfigureAwait(false);
+            Set(new(source.Id, "正在整理行政边界", Running: true));
             HikingRouteRegions.AddBoundaryFallbacks(boundaries, extent);
             var lowerLevelRegions = boundaries.Where(region => region.Area is not null && region.Level is 2 or 4 &&
+                    (region.Level == 2 || region.CountryCode is not null) &&
                     HikingRouteRegions.CityLevel(region.CountryCode) > 5).GroupBy(region => region.CountryCode).ToArray();
             var alreadyRead = new HashSet<long>(boundaries.Select(boundary => boundary.Region.Id));
             foreach (var region in lowerLevelRegions)
@@ -169,6 +182,7 @@ public sealed class HikingRouteIndex
                 var area = new VectorCoverage(Math.Max(extent.West, env.MinX), Math.Max(extent.South, env.MinY),
                     Math.Min(extent.East, env.MaxX), Math.Min(extent.North, env.MaxY));
                 if (area.West >= area.East || area.South >= area.North) continue;
+                Set(new(source.Id, $"正在补充市级边界 · {region.Key ?? "未标明国家代码"}", Running: true));
                 await Scan(worker, source, area, $"a[boundary=administrative][admin_level={HikingRouteRegions.CityLevel(region.Key)}]",
                     false, feature =>
                     {
@@ -321,14 +335,16 @@ public sealed class HikingRouteIndex
         // Stored members allow existing indexes to use the new stitching rules
         // without rebuilding administrative classification or source distances.
         return stored.Members is { Length: > 0 }
-            ? HikingRouteGeometryBuilder.Build(stored.Members, stored.Geometry.MissingMembers)
+            ? HikingRouteGeometryBuilder.Build(stored.Members, stored.Geometry.MissingMembers,
+                preserveRoundtrip: string.Equals(route.Tags.GetValueOrDefault("roundtrip"), "yes", StringComparison.OrdinalIgnoreCase))
             : stored.Geometry;
     }
 
     private sealed record StoredGeometry(HikingRouteMember[] Members, HikingRouteGeometry Geometry);
 
     private static async Task Scan(GeoDeskQueryWorker worker, PbfMapSource source, VectorCoverage coverage,
-        string query, bool routeMembers, Action<JsonElement> consume, CancellationToken token)
+        string query, bool routeMembers, Action<JsonElement> consume, CancellationToken token,
+        Action<int>? report = null)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var boxes = new Queue<(VectorCoverage Bounds, int Depth)>();
@@ -337,13 +353,24 @@ public sealed class HikingRouteIndex
         while (boxes.TryDequeue(out var item))
         {
             token.ThrowIfCancellationRequested();
-            if (++calls > 4096) throw new IOException("单个 GOL 的索引查询达到资源上限。");
-            var result = await worker.QueryAsync(source, item.Bounds, query, 96, token, routeMembers).ConfigureAwait(false);
-            foreach (var feature in result.Features)
-                if (seen.Add(feature.GetProperty("id").ToString())) consume(feature);
-            if (!result.Limited) continue;
-            if (item.Depth >= 16) throw new IOException("单区数据或边界对象超过查询上限。");
             var bounds = item.Bounds;
+            // Large extracts can time out before a worker reaches its response limit.
+            // Keep each scan local and use the same spatial subdivision for slow cells.
+            if (bounds.East - bounds.West <= 24 && bounds.North - bounds.South <= 24)
+            {
+                if (++calls > 4096) throw new IOException("单个 GOL 的索引查询达到资源上限。");
+                if ((calls & 7) == 0) report?.Invoke(calls);
+                try
+                {
+                    var result = await worker.QueryAsync(source, bounds, query, 96, token, routeMembers,
+                        allowSpatialRetry: true).ConfigureAwait(false);
+                    foreach (var feature in result.Features)
+                        if (seen.Add(feature.GetProperty("id").ToString())) consume(feature);
+                    if (!result.Limited) continue;
+                }
+                catch (GeoDeskQueryTimeoutException) when (item.Depth < 16) { }
+            }
+            if (item.Depth >= 16) throw new IOException("单区数据或边界对象超过查询上限。");
             if (bounds.East - bounds.West > bounds.North - bounds.South)
             {
                 double middle = (bounds.West + bounds.East) / 2;

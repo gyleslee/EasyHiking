@@ -80,7 +80,7 @@ public sealed class GpxTrackImporter : ITrackImporter
                     if (string.IsNullOrWhiteSpace(raw)) continue;
                     var value = raw.Trim();
                     var image = kind.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ||
-                        Path.GetExtension(value.Split('?', '#')[0]).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".webp" or ".gif" or ".bmp";
+                        ProjectImageInspector.IsImageExtension(Path.GetExtension(value.Split('?', '#')[0]));
                     if (!image) continue;
                     if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
                     {

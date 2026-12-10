@@ -296,12 +296,16 @@ public static class HikingRouteGeometryBuilder
     }
 
     public static HikingRouteGeometry Build(IReadOnlyList<HikingRouteMember> members, bool incomplete) =>
-        Build(members, incomplete, useMemberTopology: true);
+        Build(members, incomplete, preserveRoundtrip: false);
+
+    internal static HikingRouteGeometry Build(IReadOnlyList<HikingRouteMember> members, bool incomplete, bool preserveRoundtrip) =>
+        Build(members, incomplete, useMemberTopology: true, preserveRoundtrip);
 
     internal static HikingRouteGeometry BuildForIndex(IReadOnlyList<HikingRouteMember> members, bool incomplete) =>
         Build(members, incomplete, useMemberTopology: false);
 
-    private static HikingRouteGeometry Build(IReadOnlyList<HikingRouteMember> members, bool incomplete, bool useMemberTopology)
+    private static HikingRouteGeometry Build(IReadOnlyList<HikingRouteMember> members, bool incomplete,
+        bool useMemberTopology, bool preserveRoundtrip = false)
     {
         var ways = new Dictionary<string, List<(HikingRouteMember? Way, string Direction)>>(StringComparer.Ordinal);
         var nodes = new List<HikingRouteMember>();
@@ -309,6 +313,7 @@ public static class HikingRouteGeometryBuilder
         var active = new HashSet<long>();
         int count = 0;
         var topologyBranches = false;
+        var inferredBranches = new List<GeoCoordinate[]>();
         double retracedMeters = 0;
         bool coordinateJoins = false;
         Visit(members, "", false, 0);
@@ -320,8 +325,15 @@ public static class HikingRouteGeometryBuilder
             branches[points[0]] = branches.GetValueOrDefault(points[0]) + 1;
             branches[points[^1]] = branches.GetValueOrDefault(points[^1]) + 1;
         }
-        var parts = ways.Select(entry => new HikingRoutePart(entry.Key, Join(entry.Value))).Where(part => part.Segments.Length > 0).ToArray();
-        return new(parts, nodes.ToArray(), incomplete || parts.Length == 0, parts.Any(part => !part.IsMain) ||
+        var parts = ways.Select(entry => new HikingRoutePart(entry.Key, Join(entry.Value, entry.Key.Length == 0)))
+            .Where(part => part.Segments.Length > 0).ToList();
+        if (inferredBranches.Count > 0)
+        {
+            var index = parts.FindIndex(part => part.Role == "spur");
+            if (index < 0) parts.Add(new("spur", inferredBranches.ToArray()));
+            else parts[index] = new("spur", [.. parts[index].Segments, .. inferredBranches]);
+        }
+        return new(parts.ToArray(), nodes.ToArray(), incomplete || parts.Count == 0, parts.Any(part => !part.IsMain) ||
             topologyBranches || branches.Values.Any(degree => degree > 2), coordinateJoins,
             parts.Any(part => part.Segments.Length > 1), unknown.Order().ToArray())
         {
@@ -370,7 +382,7 @@ public static class HikingRouteGeometryBuilder
 
         void Split(string role) { incomplete = true; Group(role).Add((null, "")); }
 
-        GeoCoordinate[][] Join(List<(HikingRouteMember? Way, string Direction)> rows)
+        GeoCoordinate[][] Join(List<(HikingRouteMember? Way, string Direction)> rows, bool isMain)
         {
             if (!useMemberTopology) return JoinInOrder(rows);
             var lines = new List<GeoCoordinate[]>();
@@ -387,11 +399,21 @@ public static class HikingRouteGeometryBuilder
             {
                 if (block.Count == 0) return;
                 var ordered = JoinInOrder(block);
-                if (ordered.Length > 1 && block.All(row => row.Direction.Length == 0))
+                var extractAlternatives = isMain && !preserveRoundtrip;
+                var mayAlreadyContainADetour = extractAlternatives && ordered.Length == 1 &&
+                    ordered[0].Distinct().Count() < ordered[0].Length;
+                if ((ordered.Length > 1 || mayAlreadyContainADetour) && block.All(row => row.Direction.Length == 0))
                 {
                     var members = block.Select(row => row.Way!).ToArray();
-                    var result = HikingRouteStitcher.Join(members);
+                    var result = HikingRouteStitcher.Join(members, extractAlternatives);
                     topologyBranches |= result.HasBranches;
+                    inferredBranches.AddRange(result.Alternatives);
+                    if (ordered.Length == 1 && result.Alternatives.Length == 0)
+                    {
+                        lines.Add(ordered[0]);
+                        block.Clear();
+                        return;
+                    }
                     retracedMeters += result.RetracedMeters;
                     coordinateJoins |= members.Any(way => way.StartNode == 0 || way.EndNode == 0) &&
                         result.Segments.Length < ordered.Length;

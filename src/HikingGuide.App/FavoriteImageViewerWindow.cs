@@ -16,21 +16,44 @@ public sealed class FavoriteImageViewerWindow:Window
     private readonly Func<int,ImageViewerGroup?>? _navigate;
     private readonly Func<int,bool>? _canNavigate;
     private readonly Button _previous,_next;
-    private readonly ComboBox _choice=new(){DisplayMemberPath="Name",MinWidth=150,MaxWidth=360,Height=30,FontSize=13,VerticalContentAlignment=VerticalAlignment.Center,HorizontalContentAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,Padding=new Thickness(5,1,5,1)};
+    private readonly ComboBox _choice=new(){DisplayMemberPath="Name",Width=155,Height=30,FontSize=13,VerticalContentAlignment=VerticalAlignment.Center,HorizontalContentAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,Padding=new Thickness(5,1,5,1)};
     private readonly Image _photo=new(){Stretch=Stretch.None};
     private readonly ScrollViewer _scroll=new(){HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Background=Brushes.DimGray};
     private readonly TextBlock _status=new(){Margin=new Thickness(8),TextWrapping=TextWrapping.Wrap};
     private CancellationTokenSource? _request;private double _zoom=1;private int _rotation;private Point? _drag;private Point _offset;
     public FavoriteImageViewerWindow(IReadOnlyList<FavoriteImageViewItem> items,int selected=0,string title="收藏点图片",Func<int,ImageViewerGroup?>? navigate=null,Func<int,bool>? canNavigate=null)
     {
-        _items=items;_viewerTitle=title;_navigate=navigate;_canNavigate=canNavigate;Title=title;Width=950;Height=720;MinWidth=540;MinHeight=400;WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        _items=items;_viewerTitle=title;_navigate=navigate;_canNavigate=canNavigate;Title=title;Width=720;Height=720;MinWidth=540;MinHeight=400;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         var root=new DockPanel();Content=root;var tools=new WrapPanel{Margin=new Thickness(4)};DockPanel.SetDock(tools,Dock.Top);root.Children.Add(tools);
         void Action(string title,Action action)=>tools.Children.Add(FavoriteEditorWindow.Button(title,()=>{action();return Task.CompletedTask;}));
-        _previous=FavoriteEditorWindow.Button("上一张",()=>{Move(-1);return Task.CompletedTask;});_next=FavoriteEditorWindow.Button("下一张",()=>{Move(1);return Task.CompletedTask;});_previous.ToolTip=navigate is null?"本组上一张图片":"同轨迹上一个有图片的标注";_next.ToolTip=navigate is null?"本组下一张图片":"同轨迹下一个有图片的标注";tools.Children.Add(_previous);tools.Children.Add(_next);tools.Children.Add(_choice);Action("放大",()=>Zoom(1.25));Action("缩小",()=>Zoom(.8));Action("左转90°",()=>Rotate(-90));Action("右转90°",()=>Rotate(90));Action("适应窗口",Fit);Action("实际大小",()=>{_zoom=1;Transform();});
+        Button NavigationButton(string title, int step)
+        {
+            var button = new Button { Content = title, Margin = new Thickness(3), Padding = new Thickness(7, 4, 7, 4) };
+            button.Click += (_, _) => Move(step);
+            return button;
+        }
+        _previous = NavigationButton("上一张", -1);
+        _next = NavigationButton("下一张", 1);
+        _previous.ToolTip=navigate is null?"本组上一张图片":"同轨迹上一个有图片的标注";_next.ToolTip=navigate is null?"本组下一张图片":"同轨迹下一个有图片的标注";tools.Children.Add(_previous);tools.Children.Add(_next);tools.Children.Add(_choice);Action("放大",()=>Zoom(1.25));Action("缩小",()=>Zoom(.8));Action("左转90°",()=>Rotate(-90));Action("右转90°",()=>Rotate(90));Action("适应窗口",Fit);Action("实际大小",()=>{_zoom=1;Transform();});
         tools.Children.Add(FavoriteEditorWindow.Button("另存为…",async()=>{if(_photo.Source is BitmapSource bitmap)await ImageSaveService.SaveAsync(this,bitmap,_rotation,_items[_choice.SelectedIndex].Name);}));
         DockPanel.SetDock(_status,Dock.Bottom);root.Children.Add(_status);root.Children.Add(_scroll);_scroll.Content=_photo;
         var rowStyle=new Style(typeof(ComboBoxItem));rowStyle.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty,VerticalAlignment.Center));rowStyle.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(6,3,6,3)));_choice.ItemContainerStyle=rowStyle;
-        _choice.ItemsSource=items;_choice.SelectionChanged+=async(_,_)=>await ShowAsync();Loaded+=(_,_)=>{if(items.Count>0)_choice.SelectedIndex=Math.Clamp(selected,0,items.Count-1);else _status.Text="此标注没有图片。";RefreshNavigation();};Closed+=(_,_)=>_request?.Cancel();
+        _choice.ItemsSource=items;_choice.SelectionChanged+=async(_,_)=>await ShowAsync();
+        Loaded += (_, _) =>
+        {
+            tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Width = Math.Ceiling(tools.DesiredSize.Width + 24);
+            if (_navigate is not null && Owner is { } owner &&
+                PresentationSource.FromVisual(owner)?.CompositionTarget is { } target)
+            {
+                var right = owner.PointToScreen(new Point(owner.ActualWidth - 12, 0));
+                Left = target.TransformFromDevice.Transform(right).X - Width;
+            }
+            if (items.Count > 0) _choice.SelectedIndex = Math.Clamp(selected, 0, items.Count - 1);
+            else _status.Text = "此标注没有图片。";
+            RefreshNavigation();
+        };
+        Closed+=(_,_)=>_request?.Cancel();
         _scroll.PreviewMouseWheel+=(_,e)=>{Zoom(e.Delta>0?1.2:1/1.2);e.Handled=true;};
         _photo.MouseLeftButtonDown+=(_,e)=>{if(e.ClickCount==2){Fit();return;}_drag=e.GetPosition(_scroll);_offset=new(_scroll.HorizontalOffset,_scroll.VerticalOffset);_photo.CaptureMouse();};
         _photo.MouseMove+=(_,e)=>{if(_drag is Point start){var p=e.GetPosition(_scroll);_scroll.ScrollToHorizontalOffset(_offset.X+start.X-p.X);_scroll.ScrollToVerticalOffset(_offset.Y+start.Y-p.Y);}};

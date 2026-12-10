@@ -136,13 +136,7 @@ public partial class MediaViewerWindow : Window
 
     private async Task DisplayAsync(byte[] bytes, CancellationToken token)
     {
-        var bitmap = await Task.Run(() =>
-        {
-            using var stream = new MemoryStream(bytes, writable: false);
-            var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat,
-                BitmapCacheOption.OnLoad);
-            return ImageOrientationSupport.Apply(decoder.Frames[0]);
-        }, token);
+        var bitmap = await Task.Run(() => ProjectPhotoDecoder.Decode(bytes), token);
         if (token.IsCancellationRequested) return;
         Photo.Source = bitmap;
         Photo.Width = bitmap.PixelWidth;

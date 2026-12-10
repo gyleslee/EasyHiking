@@ -29,6 +29,34 @@ public sealed class ExternalMediaDownloadTests
     }
 
     [Theory]
+    [InlineData("image/gif", ".gif", 1, 1, "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")]
+    [InlineData("image/x-ms-bmp", ".bmp", 3, 2,
+        "Qk1OAAAAAAAAADYAAAAoAAAAAwAAAAIAAAABABgAAAAAABgAAADEDgAAxA4AAAAAAAAAAAAAFiybFiybFiybAAAAFiybFiybFiybAAAA")]
+    [InlineData("image/x-tiff", ".tiff", 3, 2,
+        "SUkqABYAAACAJsWBaBQSBwWEQOAgAAoAAAEDAAEAAAADAAAAAQEDAAEAAAACAAAAAgEDAAMAAACUAAAAAwEDAAEAAAAFAAAABgEDAAEAAAACAAAAEQEEAAEAAAAIAAAAFQEDAAEAAAADAAAAFgEDAAEAAAACAAAAFwEEAAEAAAANAAAAHAEDAAEAAAABAAAAAAAAAAgACAAIAA==")]
+    public async Task CommonImageFormatsDownloadWithoutAnExtension(string mime, string extension, int width, int height,
+        string base64)
+    {
+        var root = NewRoot();
+        try
+        {
+            var bytes = Convert.FromBase64String(base64);
+            using var service = Create(root, _ =>
+            {
+                var response = Image(bytes);
+                response.Content.Headers.ContentType = new(mime);
+                return response;
+            });
+            var result = await service.DownloadAsync("https://example.com/photo");
+            Assert.Equal(extension, result.Extension);
+            Assert.Equal(width, result.Width);
+            Assert.Equal(height, result.Height);
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(result.CachePath));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
     [InlineData("file:///C:/photo.png")]
     [InlineData("javascript:alert(1)")]
     [InlineData("data:image/png;base64,AAA")]

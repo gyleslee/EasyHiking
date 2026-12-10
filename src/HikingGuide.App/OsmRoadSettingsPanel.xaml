@@ -23,7 +23,7 @@
     <Button x:Name="RestoreButton" Content="恢复默认层级" Click="OnRestore" Margin="10,0" Padding="12,5" ToolTip="恢复最近保存的默认道路层级，撤销未保存的层级改动；主题样式固定，不提供外观修改。"/>
    </WrapPanel><TextBlock x:Name="StatusText" TextWrapping="Wrap"/>
   </StackPanel>
-  <DataGrid x:Name="StylesGrid" RowHeight="24" ColumnHeaderHeight="24" FontSize="12" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Single" EnableRowVirtualization="True" EnableColumnVirtualization="True">
+  <DataGrid x:Name="StylesGrid" RowHeight="24" ColumnHeaderHeight="24" FontSize="12" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" SelectionMode="Extended" SelectionUnit="FullRow" EnableRowVirtualization="True" EnableColumnVirtualization="True">
    <DataGrid.Resources>
     <Style x:Key="RoadCellText" TargetType="TextBlock"><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="FontSize" Value="12"/><Setter Property="Margin" Value="4,0"/></Style>
     <Style x:Key="RoadCellEditor" TargetType="TextBox"><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="FontSize" Value="12"/><Setter Property="Padding" Value="2,0"/></Style>

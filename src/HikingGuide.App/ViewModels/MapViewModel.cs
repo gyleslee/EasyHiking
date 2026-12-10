@@ -630,6 +630,23 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
             await SendBoundsAsync(bounds);
     }
 
+    internal Task SetPhotoViewerMarkerAsync(MapMarkerBase? marker)
+    {
+        if (_bridge?.IsReady != true) return Task.CompletedTask;
+        GeoCoordinate? coordinate = marker switch
+        {
+            Waypoint waypoint => waypoint.Coordinate,
+            GuideNode node => node.IsOrphaned ? node.OriginalCoordinate : node.SnappedCoordinate ?? node.OriginalCoordinate,
+            _ => null
+        };
+        return _bridge.SendAsync(MapProtocol.SerializeCommand("SetPhotoViewerMarker", new
+        {
+            id = coordinate is null ? null : marker?.Id,
+            longitude = coordinate?.Longitude,
+            latitude = coordinate?.Latitude
+        }));
+    }
+
     public int FocusObjectRequestCount { get; private set; }
 
     public Task RunP62TrackClickSmokeAsync(Guid trackId) => _bridge?.SendAsync(
@@ -1049,6 +1066,11 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
 
     private void OnMapEvent(object? sender, MapEventMessage value)
     {
+        if (value.Type is "LocalTrackClicked" or "LocalTrackContextMenuRequested" or "LocalTrackSelectionCleared")
+        {
+            if (value.RequestId == _localTrackPreviewRevision) LocalTrackPicked?.Invoke(this, value);
+            return;
+        }
         if (value.Type is "LocalTrackThumbnailRequested" or "LocalTrackPhotosOpened")
         {
             HandleLocalTrackPhotoEvent(value);

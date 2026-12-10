@@ -165,7 +165,8 @@ public partial class MapSourceManagerWindow : Window
     private void OnOpenOnlineCombinations(object sender, RoutedEventArgs e) =>
         UnifiedMapActions.ShowWindow(this, _settings, UnifiedMapFormat.Online);
 
-    private MapSourceDefinition? Selected=>SourcesGrid.SelectedItem as MapSourceDefinition;
+    private MapSourceDefinition? Selected => SourcesGrid.SelectedItems.Count == 1
+        ? SourcesGrid.SelectedItem as MapSourceDefinition : null;
     private async Task SaveLibraryAsync()
     {
         if(!_items.Any(s=>MapLayerStackService.IsAvailable(s,MapSourceUsage.Base))) {TestResults.Text="必须保留至少一个有效底图。";ReloadLibrary();return;}

@@ -25,7 +25,16 @@ public sealed class GeoDeskVectorTiles(
     private long _memoryBytes;
     private int _diskMegabytes = 1024;
     private string? _diskParent;
-    public Task ReleaseWorkerAsync() => worker.ReleaseIdleAsync();
+    public async Task ReleaseSourceAsync(Guid sourceId)
+    {
+        Task<byte[]>[] pending;
+        lock (_sync)
+            pending = _pending.Values.Where(job => job.Sources.Any(source => source.Id == sourceId))
+                .Select(job => job.Task).ToArray();
+        try { await Task.WhenAll(pending).ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or OperationCanceledException or ArgumentException or UnauthorizedAccessException) { }
+        await worker.ReleaseIdleAsync().ConfigureAwait(false);
+    }
     private long _generated, _memoryHits, _diskHits, _coalesced, _limited, _queryMs, _encodeMs, _obsolete;
     private string? _lastPartialWarning;
     public string? TakePartialWarning() => Interlocked.Exchange(ref _lastPartialWarning, null);
@@ -127,7 +136,7 @@ public sealed class GeoDeskVectorTiles(
                     ? CacheDirectory(source, _diskParent)
                     : Path.Combine(Path.GetFullPath(string.IsNullOrWhiteSpace(_diskParent) ? dataRoot : _diskParent), "GeoDeskMvtCache-v1");
                 var budget = _diskMegabytes;
-                var job = new TileJob(tile.Bounds);
+                var job = new TileJob(tile.Bounds, snapshot.Sources);
                 task = Task.Run(() => GenerateAsync(snapshot, key, root, budget, tile, current, job));
                 job.Task = task;
                 _pending[key] = job;
@@ -427,9 +436,10 @@ public sealed class GeoDeskVectorTiles(
     }
 
     private sealed record Snapshot(string Revision, PbfMapSource[] Sources);
-    private sealed class TileJob(VectorCoverage bounds)
+    private sealed class TileJob(VectorCoverage bounds, PbfMapSource[] sources)
     {
         public VectorCoverage Bounds { get; } = bounds;
+        public PbfMapSource[] Sources { get; } = sources;
         public CancellationTokenSource Obsolete { get; } = new();
         public Task<byte[]> Task { get; set; } = null!;
         public bool Started;
