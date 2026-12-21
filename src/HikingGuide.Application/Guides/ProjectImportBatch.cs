@@ -8,7 +8,7 @@ public sealed class ProjectImportBatch(ITrackFileService trackFiles)
 {
     public async Task<TrackImportResult> ReadAsync(IReadOnlyList<string> paths, HikingProject project,
         IProgress<TrackOperationProgress>? progress = null, CancellationToken cancellationToken = default,
-        TrackFileFormat? expectedFormat = null, Func<TrackImportResult, CancellationToken, Task>? prepareFile = null)
+        TrackFileFormat? expectedFormat = null, Func<TrackImportResult, CancellationToken, Task>? prepareFile = null, bool deferSplit = false)
     {
         if (paths.Count == 0) throw new ArgumentException("请选择至少一个轨迹文件。", nameof(paths));
         var merged = new TrackImportResult { SourceFormat = TrackFileFormat.Unknown };
@@ -34,7 +34,7 @@ public sealed class ProjectImportBatch(ITrackFileService trackFiles)
             }
             // 工作区将一个KMZ文档视为一条完整路线：内部轨迹保留为可编辑拆分分段。
             // 底层解析器仍原样返回几何，避免改变其它调用者的文件协议语义。
-            if (part.SourceFormat == TrackFileFormat.Kmz && part.Tracks.Count > 1)
+            if ((part.SourceFormat == TrackFileFormat.Kmz || (deferSplit && part.SourceFormat == TrackFileFormat.Kml)) && part.Tracks.Count > 1)
             {
                 var originals = part.Tracks.ToArray();
                 var grouped = new Track
@@ -80,7 +80,7 @@ public sealed class ProjectImportBatch(ITrackFileService trackFiles)
             foreach(var track in part.Tracks)scratch.AddTrack(track,false);
             foreach(var point in part.Waypoints)scratch.Waypoints.Add(point);
             foreach(var track in scratch.Tracks.ToArray())
-                if(track.GetSplitSections().Count>1)
+                if(!deferSplit && track.GetSplitSections().Count>1)
                     new HikingGuide.Application.TrackEditing.IndependentTracks(scratch,track).Apply();
             part.Tracks.Clear();part.Tracks.AddRange(scratch.Tracks);
             foreach (var track in part.Tracks)

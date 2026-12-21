@@ -7,13 +7,24 @@ public sealed partial class MainViewModel
 {
     private PropertyRow[]? _osmRouteProperties;
 
-    public IEnumerable<PropertyRow> DisplayedProperties => _osmRouteProperties is { } route ? route : SelectedProperties;
-    public bool IsShowingOsmRouteProperties => _osmRouteProperties is not null;
+    private PropertyRow[]? _localTrackProperties;
+
+    internal void SetLocalTrackProperties(PropertyRow[]? rows)
+    {
+        if (rows is null && _localTrackProperties is null) return;
+        _localTrackProperties = rows;
+        OnPropertyChanged(nameof(DisplayedProperties));
+        OnPropertyChanged(nameof(IsShowingOsmRouteProperties));
+    }
+
+    public IEnumerable<PropertyRow> DisplayedProperties => (_localTrackProperties ?? _osmRouteProperties) is { } route ? route : SelectedProperties;
+    public bool IsShowingOsmRouteProperties => _localTrackProperties is not null || _osmRouteProperties is not null;
 
     internal void SetOsmRouteProperties(PropertyRow[]? rows)
     {
         if (rows is null && _osmRouteProperties is null) return;
         _osmRouteProperties = rows;
+        if (rows is not null) _localTrackProperties = null;
         OnPropertyChanged(nameof(DisplayedProperties));
         OnPropertyChanged(nameof(IsShowingOsmRouteProperties));
     }

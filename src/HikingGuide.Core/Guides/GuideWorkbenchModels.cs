@@ -70,6 +70,8 @@ public sealed class GuideManualDataStore
 public sealed class GuideTravelPlan
 {
     public Guid PlanId { get; set; } = Guid.NewGuid();
+    public string? Name { get; set; }
+    public string DisplayName(int index) => string.IsNullOrWhiteSpace(Name) ? $"行进方案{index + 1}" : Name.Trim();
     public int Order { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset ModifiedAt { get; set; } = DateTimeOffset.UtcNow;

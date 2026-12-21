@@ -7,6 +7,6 @@ public static class SoftwareIdentity
 {
     public const string DisplayName = "易行徒步规划制作器";
     public static string DisplayVersion => typeof(SoftwareIdentity).Assembly
-        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "V2.0.0";
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "V2.1.0";
     public static string DisplayTitle => $"{DisplayName} {DisplayVersion}";
 }

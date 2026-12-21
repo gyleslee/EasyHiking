@@ -98,6 +98,36 @@ let trackEditContextVersion = -1;
 let trackEditHandles = emptyCollection;
 let trackEditRange = emptyCollection;
 let routePlanning = false;
+let routePoints = null;
+let pointFrame = 0;
+
+// Only thin the preview. Routing, undo and export retain all control points.
+function spacedRoutePoints(features, project, gap) {
+  const cells = new Map(), keep = new Set();
+  function add(f, required) {
+    const {x,y} = project(f.geometry.coordinates);
+    const i = Math.floor(x/gap), j = Math.floor(y/gap);
+    if (!required) for (let a=i-1;a<=i+1;a++) for (let b=j-1;b<=j+1;b++)
+      if (cells.get(a+","+b)?.some(p => (p.x-x)**2+(p.y-y)**2 < gap*gap)) return;
+    const key = i+","+j;
+    if (!cells.has(key)) cells.set(key,[]);
+    cells.get(key).push({x,y});
+    keep.add(f);
+  }
+  for (const f of features) if (["Start","End"].includes(f.properties.role)) add(f,true);
+  for (const f of features) if (!keep.has(f)) add(f,false);
+  return features.filter(f => keep.has(f));
+}
+function drawRoutePoints() {
+  if (!routePoints) return;
+  const features = spacedRoutePoints(routePoints.features, c => map.project(c), Math.max(44, 88-2*map.getZoom()));
+  map.getSource("routePreviewPoints")?.setData({...routePoints, features});
+}
+function setRoutePoints(data) {
+  routePoints = data?.features?.length ? data : null;
+  if (routePoints) drawRoutePoints();
+  else map.getSource("routePreviewPoints")?.setData(emptyCollection);
+}
 let draggingTrackHandle = null;
 const waypointRadius = ["interpolate", ["linear"], ["zoom"], 5, 1, 10, 1.5, 12, 2.5, 14, 3.5, 16, 4, 18, 5, 19, 6];
 const guideRadius = ["interpolate", ["linear"], ["zoom"], 5, 1.5, 10, 2, 12, 3, 14, 4, 16, 5, 18, 7, 19, 8];
@@ -110,7 +140,7 @@ let trackScene;
 let trackDisplay;
 window.hikingGuideTrackDisplayTest={inspect:()=>({...trackDisplay?.inspect(),
  lines:Object.fromEntries([['ordinary','tracks-normal'],['mainGuide','tracks-active'],['selected','tracks-selected']].map(([k,id])=>[k,{width:map.getPaintProperty(id,'line-width'),opacity:map.getPaintProperty(id,'line-opacity'),color:map.getPaintProperty(id,'line-color'),dash:map.getPaintProperty(id,'line-dasharray'),filter:map.getFilter(id),endpointMinZoom:map.getLayer('track-endpoints-'+k)?.minzoom,endpointRendered:map.getLayer('track-endpoints-'+k)?map.queryRenderedFeatures({layers:['track-endpoints-'+k]}).length:0}])),
- arrowFilter:map.getFilter('track-direction-arrows'),arrowPattern:map.getPaintProperty('track-direction-arrows','line-pattern'),guideOverlay:map.getLayoutProperty('guide-segments','visibility')})};
+ arrowFilter:map.getFilter('track-direction-arrows'),arrowPattern:map.getLayoutProperty('track-direction-arrows','icon-image'),guideOverlay:map.getLayoutProperty('guide-segments','visibility')})};
 let kilometerMarks;
 function loadFavoriteSymbol(style) { return loadFavoriteSymbols(map, style); }
 let terrain3D;
@@ -206,7 +236,11 @@ const map = new maplibregl.Map({
       ,{ id: "marker-label-z15", type: "symbol", source: "waypoints", minzoom: 15, filter: ["!=", ["get", "namedLabel"], ""], layout: { "text-field": ["get", "namedLabel"], "text-size": 12, "text-offset": [0, 1.4], "text-anchor": "top", "text-allow-overlap": true, "text-ignore-placement": true }, paint: { "text-color": "#20252a", "text-halo-color": "#ffffff", "text-halo-width": 1.5 } }
       ,{ id: "guide-node-label-z15", type: "symbol", source: "guideNodes", minzoom: 15, filter: ["!=", ["get", "namedLabel"], ""], layout: { "text-field": ["get", "namedLabel"], "text-size": 12, "text-offset": [0, 1.5], "text-anchor": "top", "text-allow-overlap": true, "text-ignore-placement": true }, paint: { "text-color": "#302000", "text-halo-color": "#ffffff", "text-halo-width": 1.5 } }
       ,{ id: "guide-node-media-badges", type: "symbol", source: "guideNodes", filter: ["any", [">", ["get", "mediaInternalCount"], 0], [">", ["get", "mediaExternalCount"], 0]], layout: { "text-field": "📷", "text-size": 13, "text-offset": [0.9, -0.8], "text-allow-overlap": true }, paint: { "text-halo-color": "#ffffff", "text-halo-width": 2 } }
-      ,{ id: "track-direction-arrows", type: "line", source: "tracks", filter: ["==",["get","arrowsAllowed"],true], layout: { "line-cap": "butt", "line-join": "round" }, paint: { "line-pattern": "track-chevron-dark-wide", "line-width": 4 } }
+      ,{ id: "track-direction-arrows", type: "symbol", source: "tracks", layout: {
+        "symbol-placement": "line", "symbol-spacing": ["interpolate",["linear"],["zoom"],0,80,10,80,12,88,14,96,16,108,18,128,20,148,22,168],
+        "icon-image": "track-chevron-dark-wide", "icon-rotation-alignment": "map", "icon-pitch-alignment": "map",
+        "icon-keep-upright": false, "icon-allow-overlap": false, "icon-ignore-placement": false, "icon-padding": 8
+      } }
       ,{ id: "track-edit-handles-hit", type: "circle", source: "trackEditHandles", paint: { "circle-radius": trackPickProfile.handlePixels, "circle-color": "#ffffff", "circle-opacity": .01 } }
       ,{ id: "track-edit-handles", type: "circle", source: "trackEditHandles", paint: { "circle-radius": ["case", ["get", "selected"], 8, 6], "circle-color": ["case", ["get", "selected"], "#ff7b24", "#ffffff"], "circle-stroke-color": "#1b568c", "circle-stroke-width": 2 } }
       ,{ id: "track-edit-range", type: "line", source: "trackEditRange", paint: { "line-color": "#ff6933", "line-width": 7, "line-opacity": .9 } }
@@ -222,10 +256,18 @@ const map = new maplibregl.Map({
         filter: ["==", ["get", "mode"], "Manual"],
         layout: { "line-cap": "round", "line-join": "round" },
         paint: { "line-color": ["get", "color"], "line-width": 5, "line-dasharray": [2, 1.5] } }
+      ,{ id: "route-preview-visible-tracks-outline", type: "line", source: "routePreviewLegs",
+        filter: ["==", ["get", "mode"], "VisibleTracks"],
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": "#fff", "line-width": 8, "line-opacity": .9 } }
+      ,{ id: "route-preview-visible-tracks", type: "line", source: "routePreviewLegs",
+        filter: ["==", ["get", "mode"], "VisibleTracks"],
+        layout: { "line-cap": "round", "line-join": "round" },
+        paint: { "line-color": ["get", "color"], "line-width": 5 } }
       ,{ id: "route-preview-points", type: "circle", source: "routePreviewPoints",
-        paint: { "circle-radius": 8, "circle-color": ["match", ["get", "role"],
+        paint: { "circle-radius": ["interpolate",["linear"],["zoom"],4,2,10,3.5,15,5.5,19,8,22,10], "circle-color": ["match", ["get", "role"],
           "Start", "#27a64c", "End", "#da3b38", "#ffcf33"],
-          "circle-stroke-color": "#ffffff", "circle-stroke-width": 2 } }
+          "circle-stroke-color": "#ffffff", "circle-stroke-width": ["interpolate",["linear"],["zoom"],5,0.75,19,2] } }
       ,{ id: "route-preview-labels", type: "symbol", source: "routePreviewPoints",
         layout: { "text-field": ["get", "label"], "text-offset": [0, 1.3],
           "text-size": 12, "text-anchor": "top" },
@@ -235,6 +277,12 @@ const map = new maplibregl.Map({
 });
 
 for(const event of ['dragstart','rotatestart','pitchstart'])map.on(event,hideMarkerPopup);
+for (const event of ["zoom","pitch","rotate","moveend"]) map.on(event, () => {
+  if (routePoints && !pointFrame) pointFrame = requestAnimationFrame(() => {
+    pointFrame = 0;
+    drawRoutePoints();
+  });
+});
 map.on("zoom", () => map.getContainer().classList.toggle("globe-overview", map.getZoom() < flatMapZoom));
 const startupMapLoad = new StartupMapLoad(map, error => post("MapError", { message: error?.message || "加载地图图层失败" }));
 map.on('render',()=>{if(!gpuContourProbe)return;const now=performance.now();if(gpuLastFrame&&now-gpuLastFrame<250){gpuFrameTimes.push(now-gpuLastFrame);if(gpuFrameTimes.length>6000)gpuFrameTimes.shift();}gpuLastFrame=now;gpuRenderFrames++;});
@@ -333,7 +381,7 @@ window.hikingGuideT10Test = {
     panEnabled: map.dragPan.isEnabled(), dragging: draggingTrackHandle !== null, trackIds: lastTracks.features.map(f => f.properties.trackId),
     waypointIds: lastWaypoints.features.map(f => f.properties.waypointId), guideNodeIds: lastGuideNodes.features.map(f => f.properties.guideNodeId) }),
   routePreview: () => ({ legs: map.getStyle().sources.routePreviewLegs.data.features.map(f => f.properties),
-    rendered: map.queryRenderedFeatures({ layers: ["route-preview-gol", "route-preview-brouter", "route-preview-manual"]
+    rendered: map.queryRenderedFeatures({ layers: ["route-preview-gol", "route-preview-brouter", "route-preview-manual", "route-preview-visible-tracks"]
       .filter(id => map.getLayer(id)) }).map(f => ({ layer: f.layer.id, mode: f.properties.mode, color: f.properties.color })) }),
   point: (id, index = 0) => { const f = lastTracks.features.find(f => f.properties.trackId === id); const c = f?.geometry.coordinates[0]?.[index]; return c ? map.project(c) : null; },
   location: (id, fraction = .4) => { const feature = lastTracks.features.find(f => f.properties.trackId === id) || lastSplitSections.features.find(f => f.properties.splitSectionId === id); const part = feature?.geometry.coordinates[0]; if (!part?.length) return null; const value = (part.length - 1) * fraction, i = Math.floor(value), a = part[i], b = part[Math.min(i + 1, part.length - 1)], t = value - i; return map.project([a[0] + (b[0]-a[0])*t,a[1]+(b[1]-a[1])*t]); },
@@ -459,35 +507,39 @@ function clearLocalTrackSelection() {
   if (selectedLocalTrackIds.length > 0)
     post("LocalTrackSelectionCleared", { requestId: localTrackPreviewOrder });
 }
+function showLocalMarkerPopup(point, coordinates) {
+  hideMarkerPopup();
+  const content = document.createElement("div");
+  const info = point.properties || {};
+  let links = [];
+  try { links = JSON.parse(info.links || "[]"); } catch {}
+  for (const text of [info.name, point.geometry.coordinates.join(", "), info.elevation == null ? "" : `海拔 ${info.elevation} m`, info.description, ...links]) {
+    if (!text) continue;
+    const line = document.createElement("div");
+    line.style.whiteSpace = "pre-wrap";
+    line.style.overflowWrap = "anywhere";
+    line.textContent = String(text);
+    content.appendChild(line);
+  }
+  if (info.mediaInternalCount > 0 || info.mediaExternalCount > 0) {
+    const open = document.createElement("button");
+    open.textContent = "查看标注图片";
+    open.onclick = () => {
+      hideLocalTrackPopup();
+      post("LocalTrackPhotosOpened", { waypointId: info.waypointId, requestId: localTrackPreviewOrder });
+    };
+    content.appendChild(open);
+  }
+  localTrackPreviewPopup?.remove();
+  localTrackPreviewPopup = new maplibregl.Popup({ focusAfterOpen:false, maxWidth: "320px" }).setLngLat(coordinates).setDOMContent(content).addTo(map);
+  trackPopup(localTrackPreviewPopup, "local:" + point.properties.waypointId);
+}
 map.on("click", event => {
   if (!photoViewerMarkerId && map.getLayer("local-track-preview-points") && !routePlanning && !trackEdit && !offlineSelection.active) {
     const point = map.queryRenderedFeatures(event.point, { layers: localTrackMarkerLayers.filter(id => map.getLayer(id)) })[0];
     if (point) {
       if (event.originalEvent) event.originalEvent.localTrackMarkerHit = true;
-      hideMarkerPopup();
-      const content = document.createElement("div");
-      const info = point.properties || {};
-      let links = [];
-      try { links = JSON.parse(info.links || "[]"); } catch {}
-      for (const text of [info.name, point.geometry.coordinates.join(", "), info.elevation == null ? "" : `海拔 ${info.elevation} m`, info.description, ...links]) {
-        if (!text) continue;
-        const line = document.createElement("div");
-        line.style.whiteSpace = "pre-wrap";
-        line.style.overflowWrap = "anywhere";
-        line.textContent = String(text);
-        content.appendChild(line);
-      }
-      if (info.mediaInternalCount > 0 || info.mediaExternalCount > 0) {
-        const open = document.createElement("button");
-        open.textContent = "查看标注图片";
-        open.onclick = () => {
-          hideLocalTrackPopup();
-          post("LocalTrackPhotosOpened", { waypointId: info.waypointId, requestId: localTrackPreviewOrder });
-        };
-        content.appendChild(open);
-      }
-      localTrackPreviewPopup?.remove();
-      localTrackPreviewPopup = new maplibregl.Popup({ maxWidth: "320px" }).setLngLat(event.lngLat).setDOMContent(content).addTo(map);
+      showLocalMarkerPopup(point, event.lngLat);
       return;
     }
   }
@@ -495,7 +547,11 @@ map.on("click", event => {
   placeSearchMarker = null;
   if (themeEditorActive) {selectThemeFeature(event.point);return;}
   if(offlineSelection.active)return;
-  if (!lineHit(event.point) && performance.now()-dragEndedAt>=180) post("TrackSelectionCleared", {projectId,revision});
+  const projectMarkerHit = map.queryRenderedFeatures(event.point, {layers:
+    ["guide-nodes","guide-nodes-selected","guide-node-labels","guide-node-media-badges","guide-display","guide-thumbnails",
+     "waypoints","waypoints-selected","waypoint-labels","waypoint-media-badges","waypoint-display","waypoint-thumbnails"].filter(id=>map.getLayer(id))
+  }).length > 0;
+  if (!projectMarkerHit && !lineHit(event.point) && performance.now()-dragEndedAt>=180) post("TrackSelectionCleared", {projectId,revision});
   if (event.originalEvent?.target?.closest?.(".favorite-map-popup")) return;
   if (map.getLayer("favorites-symbol-layer")) {
     const favorite = favoriteInteraction.hit(event.point);
@@ -524,8 +580,7 @@ map.on("click", event => {
     if(handle?.properties?.pointId){post("TrackEditPointClicked",{projectId,revision,...trackEdit,
       trackPointId:handle.properties.pointId,ctrlKey:true,zoom:map.getZoom()});return;}
   }
-  const markerHit = map.queryRenderedFeatures(event.point, { layers: ["guide-nodes", "waypoints"] }).length > 0;
-  if (markerHit) return;
+  if (projectMarkerHit) return;
   if (performance.now() - dragEndedAt < 180) return;
   const track = lineHit(event.point);
   if (postLocalTrackHit("LocalTrackClicked", event, localTrackHit(event, track))) return;
@@ -619,8 +674,7 @@ function startMarkerDrag(layer, sourceId, property, resultType) {
   if(offlineSelection.active)return;
     if (event.originalEvent?.button !== 0) return;
     if(map.getTerrain()){post("TerrainEditBlocked");return;}
-    if (trackEdit) return;
-    if (event.originalEvent?.button !== 0) return;
+    if (trackEdit || event.originalEvent?.ctrlKey) return;
     if (favoriteInteraction.hit(event.point)) return;
     const id = event.features?.[0]?.properties?.[property];
     if (!id) return;
@@ -679,7 +733,16 @@ function showMediaPopup(feature, coordinates, id, kind) {
   const props = feature?.properties || {};
   const internalCount = Number(props.mediaInternalCount || 0);
   const externalCount = Number(props.mediaExternalCount || 0);
-  if (internalCount + externalCount === 0) return;
+  hideLocalTrackPopup();
+  hideMarkerPopup();
+  if (internalCount + externalCount === 0) {
+    const label = document.createElement("div");
+    label.textContent = [props.namedLabel || props.name || "未命名标注", props.description].filter(Boolean).join("\n");
+    label.style.cssText = "white-space:pre-wrap;max-height:240px;overflow:auto";
+    markerHover = new maplibregl.Popup({focusAfterOpen:false,maxWidth:"360px"}).setLngLat(coordinates).setDOMContent(label).addTo(map);
+    trackPopup(markerHover, kind + ":" + id);
+    return;
+  }
   const root = document.createElement("div");root.style.cssText=`width:260px;max-width:calc(100vw - 80px);max-height:${Math.max(180,map.getCanvas().clientHeight*.85)}px;overflow:hidden;display:flex;flex-direction:column`;
   const title = document.createElement("strong");
   title.textContent = props.name || "未命名标注";
@@ -706,7 +769,7 @@ function showMediaPopup(feature, coordinates, id, kind) {
     });
   });
   root.append(button);
-  const popup = new maplibregl.Popup({ closeButton: true,maxWidth:"300px" }).setLngLat(coordinates).setDOMContent(root).addTo(map);
+  const popup = new maplibregl.Popup({ focusAfterOpen:false,closeButton: true,maxWidth:"300px" }).setLngLat(coordinates).setDOMContent(root).addTo(map);
   activeMediaPopup?.popup.remove();
   activeMediaPopup = { popup, markerId: id, thumbnail };
   const requestThumbnail=()=>post("MediaThumbnailRequested", { projectId, revision, requestId: 1,
@@ -718,6 +781,7 @@ function showMediaPopup(feature, coordinates, id, kind) {
     img.addEventListener("error",()=>{if(activeMediaPopup?.popup===popup)requestThumbnail();},{once:true});
     thumbnail.replaceChildren(img);
   }else if(!markerDisplay?.inFlight.has(id))requestThumbnail();
+  trackPopup(popup, kind + ":" + id);
   popup.on("close", () => { if (activeMediaPopup?.popup === popup) activeMediaPopup = null; });
 }
 for (const layer of ["waypoints", "waypoints-selected", "waypoint-labels", "waypoint-media-badges","waypoint-display","waypoint-thumbnails"]) {
@@ -728,7 +792,9 @@ for (const layer of ["waypoints", "waypoints-selected", "waypoint-labels", "wayp
     if (performance.now() - dragEndedAt < 180) return;
     const id = event.features?.[0]?.properties?.waypointId;
     if (id) {
-      post("WaypointClicked", { projectId, revision, waypointId: id });
+      if(event.originalEvent?.hgProjectMarkerHandled)return;
+      if(event.originalEvent)event.originalEvent.hgProjectMarkerHandled=true;
+      post("WaypointClicked", { projectId, revision, waypointId: id, ctrlKey:event.originalEvent?.ctrlKey===true });
       showMediaPopup(event.features[0], event.lngLat, id, "waypoint");
     }
   });
@@ -741,19 +807,66 @@ for (const layer of ["guide-nodes", "guide-nodes-selected", "guide-node-labels",
     if (performance.now() - dragEndedAt < 180) return;
     const id = event.features?.[0]?.properties?.guideNodeId;
     if (id) {
-      post("GuideNodeClicked", { projectId, revision, guideNodeId: id });
+      if(event.originalEvent?.hgProjectMarkerHandled)return;
+      if(event.originalEvent)event.originalEvent.hgProjectMarkerHandled=true;
+      post("GuideNodeClicked", { projectId, revision, guideNodeId: id, ctrlKey:event.originalEvent?.ctrlKey===true });
       showMediaPopup(event.features[0], event.lngLat, id, "guide");
     }
   });
 }
-for(const layer of ["waypoint-display","waypoint-thumbnails","guide-display","guide-thumbnails","waypoints","guide-nodes"]){
- map.on('mouseenter',layer,e=>{if(photoViewerMarkerId||routePlanning||draggingMarker)return;const p=e.features?.[0]?.properties;if(!p?.namedLabel)return;const node=document.createElement('div');node.textContent=p.namedLabel;node.style.cssText='white-space:pre-wrap;max-height:240px;overflow:auto';markerHover?.remove();markerHover=new maplibregl.Popup({closeButton:false,closeOnClick:false,maxWidth:'360px'}).setLngLat(e.lngLat).setDOMContent(node).addTo(map);});
- map.on('mouseleave',layer,()=>{markerHover?.remove();markerHover=null;});
+let hoverPopup = null, hoverTimer = 0, hoverFrame = 0;
+function keepPopup() {
+  clearTimeout(hoverTimer);
+  hoverTimer = 0;
 }
+function leaveMarker() {
+  cancelAnimationFrame(hoverFrame);
+  if (!hoverPopup || hoverTimer) return;
+  hoverTimer = setTimeout(() => {
+    hoverTimer = 0;
+    if (!hoverPopup?.element.matches(":hover")) hoverPopup?.popup.remove();
+  }, 280);
+}
+function trackPopup(popup, key) {
+  keepPopup();
+  const element = popup.getElement();
+  hoverPopup = {popup, key, element};
+  element.addEventListener("pointerenter", keepPopup);
+  element.addEventListener("pointerleave", leaveMarker);
+  popup.on("close", () => {
+    if (hoverPopup?.popup === popup) { keepPopup(); hoverPopup = null; }
+  });
+}
+const hoverLayers = [...localTrackMarkerLayers, "waypoints", "waypoints-selected", "waypoint-labels",
+  "waypoint-media-badges", "waypoint-display", "waypoint-thumbnails", "guide-nodes", "guide-nodes-selected",
+  "guide-node-labels", "guide-node-media-badges", "guide-display", "guide-thumbnails"];
+map.on("mousemove", event => {
+  cancelAnimationFrame(hoverFrame);
+  if (event.originalEvent?.buttons || photoViewerMarkerId || routePlanning || draggingMarker ||
+      trackEdit || offlineSelection.active || addMarkerKind || themeEditorActive || map.isMoving()) return leaveMarker();
+  hoverFrame = requestAnimationFrame(() => {
+    if (hoverPopup?.element.matches(":hover")) return;
+    const layers = hoverLayers.filter(layer => map.getLayer(layer));
+    if (!layers.length) return leaveMarker();
+    const hits = map.queryRenderedFeatures(event.point, {layers});
+    const local = hits.find(f => localTrackMarkerLayers.includes(f.layer.id));
+    const feature = local || hits[0];
+    const props = feature?.properties;
+    const id = props?.waypointId || props?.guideNodeId;
+    if (!id) return leaveMarker();
+    const kind = local ? "local" : props.guideNodeId ? "guide" : "waypoint";
+    keepPopup();
+    if (hoverPopup?.key === kind + ":" + id) return;
+    if (local) showLocalMarkerPopup(local, feature.geometry.coordinates);
+    else showMediaPopup(feature, feature.geometry.coordinates, id, kind);
+  });
+});
+map.getContainer().addEventListener("pointerleave", leaveMarker);
+map.on("movestart", leaveMarker);
 for (const layer of ["guide-segments", "guide-segments-selected"]) {
   map.on("click", layer, event => {
   if(offlineSelection.active)return;
-    if (routePlanning || trackEdit || event.originalEvent?.favoriteHit || event.originalEvent?.localTrackMarkerHit || event.originalEvent?.__hgTrackHit) return;
+    if (routePlanning || trackEdit || event.originalEvent?.favoriteHit || event.originalEvent?.localTrackMarkerHit || event.originalEvent?.__hgTrackHit || event.originalEvent?.hgProjectMarkerHandled) return;
     const id = event.features?.[0]?.properties?.guideSegmentId;
     if (id) post("GuideSegmentClicked", { projectId, revision, guideSegmentId: id });
   });
@@ -761,6 +874,7 @@ for (const layer of ["guide-segments", "guide-segments-selected"]) {
 
 const themeStyleErrors = [];
 map.on("error", event => {
+  if((event.sourceId||event.error?.sourceId||"").startsWith("wx-"))return;
   if((event.sourceId||event.error?.sourceId)==="terrain-dem-source")return;
   if ((event.sourceId || event.error?.sourceId) === worldOverviewSource ||
       String(event.error?.url || "").startsWith("https://tiles.openfreemap.org/planet")) {
@@ -835,7 +949,7 @@ window.hikingGuideTrackSceneTest={
     totalChunks:trackScene?.features.length||0,visibleChunks:map.getStyle().sources.tracks?.data?.features?.length||0,
     vertices:(trackScene?.features||[]).reduce((n,f)=>n+f.geometry.coordinates.reduce((a,s)=>a+s.length,0),0),
     sources:["tracks-active","guide-segments","guide-segments-selected","split-sections-selected","track-direction-arrows"].map(id=>map.getLayer(id)?.source),
-    arrowLayout:trackScene?.arrowMetrics,arrowType:map.getLayer("track-direction-arrows")?.type,arrowImage:trackArrowImages.every(id=>map.hasImage(id)),arrowPattern:map.getPaintProperty("track-direction-arrows","line-pattern"),arrowTones:[...new Set((trackScene?.features||[]).map(f=>f.properties.arrowTone))],tolerance:map.getStyle().sources.tracks?.tolerance,
+    arrowLayout:trackScene?.arrowMetrics,arrowType:map.getLayer("track-direction-arrows")?.type,arrowImage:trackArrowImages.every(id=>map.hasImage(id)),arrowPattern:map.getLayoutProperty("track-direction-arrows","icon-image"),arrowTones:[...new Set((trackScene?.features||[]).map(f=>f.properties.arrowTone))],tolerance:map.getStyle().sources.tracks?.tolerance,
     loaded:map.isStyleLoaded()})
 };
 
@@ -964,7 +1078,11 @@ function refreshVisibleThemes(allSources, sources) {
 function scheduleThemeRefresh(source) {
   if (source) dirtyThemeSources.add(source);
   else allThemeSourcesDirty = true;
-  if (themeRefresh !== undefined) return;
+  // Batch tile notifications while moving. Flush at the normal delay on moveend.
+  if (themeRefresh !== undefined) {
+    if (source || map.isMoving()) return;
+    clearTimeout(themeRefresh);
+  }
   themeRefresh = setTimeout(()=>{
     themeRefresh = undefined;
     const allSources = allThemeSourcesDirty;
@@ -972,7 +1090,7 @@ function scheduleThemeRefresh(source) {
     allThemeSourcesDirty = false;
     dirtyThemeSources = new Set();
     refreshVisibleThemes(allSources, sources);
-  },35);
+  },map.isMoving() ? 160 : 35);
 }
 map.on("moveend",()=>scheduleThemeRefresh());
 map.on("sourcedata",event=>{
@@ -1068,7 +1186,7 @@ function setOfflineTerrain(value) {
   terrainSignature = signature;
   const before = map.getStyle().layers.find(l => l.type !== "background" && l.type !== "raster")?.id;
   const definitions = [
-    { id: "dem-hillshade", kind: "hillshade", visible: value.hillshade, min: 13, max: value.hillshadeMaxZoom ?? 16, opacity: value.opacity ?? .3 }
+    { id: "dem-hillshade", kind: "hillshade", visible: value.hillshade, min: 11, max: value.hillshadeMaxZoom ?? 16, opacity: value.opacity ?? .3 }
   ];
   for (const d of definitions) {
     const signature=d.kind==="hillshade"?(value.hillshadeSignature||value.signature):value.signature;
@@ -1121,12 +1239,12 @@ function setMapLayerStack(payload) {
     }
     configureGeoDeskSlot(map, slot, value);
     configureMountedSlot(map,slot,value);
-    const signature = value?.sourceId ? JSON.stringify([value.sourceId, value.templates, value.minZoom, value.maxZoom]) : null;
+    const signature = value?.sourceId ? JSON.stringify([value.sourceId, value.templates, value.tileSize, value.minZoom, value.maxZoom]) : null;
     if (signature !== slot.signature || (signature && !map.getSource(slot.source))) {
       if (map.getLayer(slot.layer)) map.removeLayer(slot.layer);
       if (map.getSource(slot.source)) map.removeSource(slot.source);
       if (signature && value.templates?.length) {
-        map.addSource(slot.source, { type: "raster", tiles: value.templates, tileSize: 256, minzoom: value.minZoom ?? 0, maxzoom: value.maxZoom ?? 19 });
+        map.addSource(slot.source, { type: "raster", tiles: value.templates, tileSize: value.tileSize === 512 ? 512 : 256, minzoom: value.minZoom ?? 0, maxzoom: value.maxZoom ?? 19 });
         map.addLayer({ id: slot.layer, type: "raster", source: slot.source, layout: { visibility: "none" }, paint: { "raster-opacity": value.opacity } });
       }
       slot.signature = signature;
@@ -1144,7 +1262,7 @@ function setMapLayerStack(payload) {
   if (payload.base?.offlineBase && payload.base.visible) combinedAttribution.push(worldFallbackAttribution);
   if (rasterAttribution) map.removeControl(rasterAttribution);
   const escape = text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  rasterAttribution = new maplibregl.AttributionControl({ customAttribution: combinedAttribution.map(escape), compact: true });
+  rasterAttribution = new maplibregl.AttributionControl({ customAttribution: combinedAttribution.map(escape).concat(['<a href="https://mapterhorn.com/attribution/">DEM · Mapterhorn</a> · <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md">AWS Terrain Tiles / Mapzen</a>']), compact: true });
   map.addControl(rasterAttribution);
 }
 window.hikingGuideGeoDeskTest = {
@@ -1398,7 +1516,7 @@ listen(async command => {
         kilometerMarks?.clear();
         routePlanning = false; setPlanningCursor();
         map.getSource("routePreviewLegs")?.setData(emptyCollection);
-        map.getSource("routePreviewPoints")?.setData(emptyCollection);
+        setRoutePoints(null);
         clearTrackEdit();
         projectId = null; revision = 0;
         selectedTrackIds = []; selectedSplitSectionIds = [];
@@ -1533,13 +1651,15 @@ listen(async command => {
         if (accepts(command)) {
           routePlanning = false; setPlanningCursor(); map.getCanvas().style.cursor = "";
           map.getSource("routePreviewLegs")?.setData(emptyCollection);
-          map.getSource("routePreviewPoints")?.setData(emptyCollection);
+          setRoutePoints(null);
         }
         break;
       case "SetRoutePreview":
         if (accepts(command)) {
           map.getSource("routePreviewLegs")?.setData(payload.legs || emptyCollection);
-          map.getSource("routePreviewPoints")?.setData(payload.points || emptyCollection);
+          setRoutePoints(payload.showVia || !payload.points ? payload.points : {
+            ...payload.points, features: payload.points.features.filter(f => ["Start","End"].includes(f.properties.role))
+          });
         }
         break;
       case "BeginTrackEdit":
@@ -1773,3 +1893,165 @@ function runP5InteractionSmoke() {
 
 
 
+ 
+// Weather is transient and never enters the project sources.
+{
+ let marker, cover, picked, badge;
+ let warningTimer;
+ let current=null, pending=null, serial=0, lastTile=0, throttle=0;
+ const frames=new Map(), cache=new Map();
+ async function tileContent(data,frame,z,x,y){
+   const bitmap=await createImageBitmap(new Blob([data]));
+   const canvas=document.createElement("canvas");
+   canvas.width=canvas.height=64;
+   const ctx=canvas.getContext("2d");
+   ctx.drawImage(bitmap,0,0,64,64);bitmap.close();
+   const pixels=ctx.getImageData(0,0,64,64).data;
+   const count=2**Number(z);
+   const focus=maplibregl.MercatorCoordinate.fromLngLat(map.getCenter().wrap());
+   const center=Number(x)===Math.floor(focus.x*count)&&Number(y)===Math.floor(focus.y*count);
+   for(let i=0;i<pixels.length;i+=4){
+     if(pixels[i+3]>2&&(frame.max!==9||pixels[i]+pixels[i+1]+pixels[i+2]>30)){
+       frame.content++;
+       if(center)frame.center=true;
+       return;
+     }
+   }
+   if(center)frame.center=false;
+ }
+ let bytes=0, queue=Promise.resolve(), status={state:"hidden"};
+ function discard(frame){
+   if(!frame)return;
+   frames.delete(frame.id);
+   if(map.getLayer(frame.id))map.removeLayer(frame.id);
+   if(map.getSource(frame.id))map.removeSource(frame.id);
+ }
+ maplibregl.addProtocol("easyweather",async ({url},{signal})=>{
+   const match=/^easyweather:\/\/(wx-\d+)\/(\d+)\/(\d+)\/(\d+)$/.exec(url);
+   const frame=match&&frames.get(match[1]);
+   if(!frame)throw new DOMException("Cancelled","AbortError");
+   const [,id,z,x,y]=match;
+   const tile=frame.radar?"https://tilecache.rainviewer.com"+frame.radar+"/256/"+z+"/"+x+"/"+y+"/2/1_1.png":
+     "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/"+frame.layer+"/default/"+frame.time+
+     "/GoogleMapsCompatible_Level"+frame.max+"/"+z+"/"+y+"/"+x+(frame.max===9?".jpeg":".png");
+   try{
+     const cached=cache.get(tile);
+     if(cached){await tileContent(cached,frame,z,x,y);frame.ok++;return {data:cached.slice(0)};}
+     if(frame.radar){
+       queue=queue.then(async()=>{
+         if(signal.aborted||!frames.has(id)||Date.now()<throttle)return;
+         await new Promise(done=>setTimeout(done,Math.max(0,lastTile+750-Date.now())));
+         if(!signal.aborted)lastTile=Date.now();
+       });
+       await queue;
+       if(Date.now()<throttle)throw Error("HTTP 429");
+     }
+     if(signal.aborted||!frames.has(id))throw new DOMException("Cancelled","AbortError");
+     const res=await fetch(tile,{signal,credentials:"omit"});
+     if(frame.radar&&res.status===429)throttle=Date.now()+Math.max(60,Number(res.headers.get("Retry-After"))||60)*1000;
+     if(!res.ok||!res.headers.get("Content-Type")?.startsWith("image/"))throw Error("HTTP "+res.status);
+     const data=await res.arrayBuffer();
+     if(!frames.has(id))throw new DOMException("Cancelled","AbortError");
+     if(!cache.has(tile)&&!res.headers.get("Cache-Control")?.includes("no-store")){
+       cache.set(tile,data.slice(0));bytes+=data.byteLength;
+       while(bytes>12*1024*1024||cache.size>350){const key=cache.keys().next().value;bytes-=cache.get(key).byteLength;cache.delete(key);}
+     }
+     await tileContent(data,frame,z,x,y);frame.ok++;return {data};
+   }catch(e){
+     if(!signal.aborted&&e.name!=="AbortError"){frame.bad++;frame.error=e.message;}
+     throw e;
+   }
+ });
+ function showWeather(v){
+   discard(pending); pending=null;
+   if(!v){discard(current);current=null;badge?.remove();cache.clear();bytes=0;return status={state:"hidden"};}
+   if(v.radar&&!/^\/v2\/radar\/[0-9a-zA-Z]+$/.test(v.radar))throw Error("雷达帧格式无效");
+   const id="wx-"+(++serial);
+   const frame={...v,id,max:v.radar?7:v.layer.startsWith("MODIS")?9:6,ok:0,bad:0,content:0,started:Date.now()};
+   pending=frame;frames.set(id,frame);
+   try{
+     map.addSource(id,{type:"raster",tiles:["easyweather://"+id+"/{z}/{x}/{y}"],tileSize:256,maxzoom:frame.max});
+     map.addLayer({id,type:"raster",source:id,paint:{"raster-opacity":0.001,"raster-fade-duration":0,"raster-opacity-transition":{duration:0,delay:0}}},
+       v.top?undefined:map.getStyle().layers.find(x=>x.type==="symbol")?.id);
+     return status={state:"loading",id};
+   }catch(e){discard(frame);pending=null;return status={state:"error",error:e.message};}
+ }
+ function progress(){
+   const f=pending;
+   if(!f)return status;
+   const loaded=map.getSource(f.id)&&map.isSourceLoaded(f.id);
+   if(!(loaded&&(f.ok+f.bad))&&Date.now()-f.started<70000)return {...status,ok:f.ok,bad:f.bad};
+   pending=null;
+   if(!f.radar&&loaded&&f.ok&&!f.bad&&(!f.content||f.center===false)){
+     discard(f);
+     return status={state:"empty",time:f.time,ok:f.ok,error:"该时次中心区域无卫星影像"};
+   }
+   if(!loaded||!f.ok||f.bad){
+     discard(f);
+     return status={state:"error",ok:f.ok,bad:f.bad,error:f.error||"图层超时或无覆盖"};
+   }
+   map.setPaintProperty(f.id,"raster-opacity",f.alpha);
+   discard(current);current=f;
+   badge?.remove();badge=document.createElement("div");
+   badge.style.cssText="position:absolute;bottom:25px;left:8px;background:#ffffffe8;padding:4px;z-index:3;font-size:12px";
+   badge.textContent=f.label+(f.radar&&!f.content?" · 未见回波或无覆盖":"")+" · ";
+   if(f.radar){
+     const link=document.createElement("a");link.href="https://www.rainviewer.com/";link.target="_blank";link.rel="noopener";link.textContent="Weather data by RainViewer";badge.appendChild(link);
+   }else badge.textContent+="NASA GIBS";
+   map.getContainer().appendChild(badge);
+   return status={state:"ready",id:f.id,ok:f.ok,bad:f.bad,content:f.content,time:f.time};
+ }
+ const stop=()=>{cover?.remove();cover=null;};
+ window.easyWeather=(command,v)=>{
+   if(command==="center"){map.easeTo({center:[v.lon,v.lat],zoom:Math.max(8,map.getZoom())});return;}
+   if(command==="pick"){
+     stop();picked=null;
+     const pane=cover=document.createElement("div");
+     pane.style.cssText="position:absolute;inset:0;cursor:crosshair;z-index:15";
+     pane.onpointerdown=e=>e.stopPropagation();
+     pane.onclick=e=>{
+       e.stopPropagation();
+       const r=pane.getBoundingClientRect(),p=map.unproject([e.clientX-r.left,e.clientY-r.top]).wrap();
+       picked=[p.lat,p.lng];stop();
+     };
+     pane.oncontextmenu=e=>{e.preventDefault();stop();};
+     map.getContainer().appendChild(pane);
+     setTimeout(()=>{if(cover===pane)stop();},30000);
+     return true;
+   }
+   if(command==="stop")stop();
+   if(command==="read")return cover?[]:picked;
+   if(command==="pin"){
+     marker?.remove();
+     if(!v)return;
+     const div=document.createElement("div");
+     div.style.cssText="pointer-events:none;background:#103d58;color:white;padding:5px 9px;border-radius:5px;border:1px solid white;font:13px Microsoft YaHei";
+     div.textContent=v.text;
+     marker=new maplibregl.Marker({element:div,anchor:"bottom"}).setLngLat([v.lon,v.lat]).addTo(map);
+   }
+   if(command==="warnings"){
+     const id="weather-official";
+     clearTimeout(warningTimer);
+     const update=()=>{
+       const valid=(v||[]).filter(f=>Date.parse(f.properties.expires)>Date.now());
+       if(!valid.length){
+         if(map.getLayer(id))map.removeLayer(id);
+         if(map.getSource(id))map.removeSource(id);
+         return;
+       }
+       const data={type:"FeatureCollection",features:valid};
+       if(map.getSource(id))map.getSource(id).setData(data);
+       else{
+         map.addSource(id,{type:"geojson",data});
+         map.addLayer({id,type:"fill",source:id,paint:{"fill-color":"#e15016","fill-opacity":0.25,"fill-outline-color":"#b63912"}});
+       }
+       warningTimer=setTimeout(update,Math.min(60000,Math.max(500,Math.min(...valid.map(f=>Date.parse(f.properties.expires)))-Date.now())));
+     };
+     update();return true;
+   }
+   if(command==="cloud")return showWeather(v);
+   if(command==="progress")return progress();
+   if(command==="cancelFrame"){discard(pending);pending=null;return status={state:"cancelled"};}
+   if(command==="weatherView"){map.jumpTo(v);return true;}
+ };
+}

@@ -1,3 +1,4 @@
+import {keepRoadDetail} from './vector-road-lod.js';
 import {RoadPrefetch} from './road-prefetch.js';
 // 只读路网独立于轨迹编辑；样式变化复用同一矢量瓦片源。
 export function roadFilter(conditions) {
@@ -36,7 +37,7 @@ export class OsmRoadLayer {
     this.minZoom=value.minZoom;
     this.signature=signature;
     if(active){
-      if(!map.getSource("osm-road-source"))map.addSource("osm-road-source",{type:"vector",tiles:[`https://hikingguide-roads.local/${signature}/{z}/{x}/{y}.pbf`],minzoom:value.minZoom,maxzoom:15,attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'});
+      if(!map.getSource("osm-road-source")){map.addSource("osm-road-source",{type:"vector",tiles:[`https://hikingguide-roads.local/${signature}/{z}/{x}/{y}.pbf`],minzoom:value.minZoom,maxzoom:15,attribution:'© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'}); keepRoadDetail(map,"osm-road-source");}
       const strokes=[];
       for(const style of value.styles.filter(s=>s.enabled)){
         if(style.casingEnabled)strokes.push({style,casing:true,order:style.casingOrder});

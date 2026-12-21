@@ -30,7 +30,7 @@ public sealed partial class MainViewModel
             }, path, true, progress, token), token);
         ReportTrackExport($"导出完成：{Path.GetFileName(path)}", poi);
     }
-    private PbfMapSource[] GetTrackExportGolSources()
+    internal PbfMapSource[] GetTrackExportGolSources()
     {
         try
         {
@@ -53,10 +53,11 @@ public sealed partial class MainViewModel
         options = null;
         if (!available) return true;
         var panel = new TrackPoiExportPanel();
+        if(format==TrackFileFormat.Unknown)panel.DirectSearch();
         var content = new StackPanel { Margin = new(16) };
         var dialog = new Window
         {
-            Title = $"导出 {format.ToString().ToUpperInvariant()}", Owner = System.Windows.Application.Current.MainWindow,
+            Title = format==TrackFileFormat.Unknown?"搜索沿途地物作为标注点":$"导出 {format.ToString().ToUpperInvariant()}", Owner = System.Windows.Application.Current.MainWindow,
             Width = 440, SizeToContent = SizeToContent.Height, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, Content = content
         };
@@ -78,7 +79,7 @@ public sealed partial class MainViewModel
         return confirmed;
     }
 
-    private async Task<HikingRouteWaypoints?> ReadTrackExportPoiAsync(TrackPoiExportOptions? options, PbfMapSource[] sources,
+    internal async Task<HikingRouteWaypoints?> ReadTrackExportPoiAsync(TrackPoiExportOptions? options, PbfMapSource[] sources,
         Track[] tracks, IProgress<TrackOperationProgress> progress, CancellationToken token)
     {
         if (options is null) return null;

@@ -14,6 +14,8 @@ namespace HikingGuide.App.ViewModels;
 
 public sealed partial class MapViewModel
 {
+    internal Track[] VisibleLibraryTracks { get; private set; } = [];
+    internal bool IsRevealed(Guid id) => _temporaryVisibleTrackId == id;
     private int _localTrackPreviewRevision;
     private CancellationTokenSource? _localTrackPhotoRequests;
     private sealed record LocalTrackMarkerMedia(Waypoint Point, TrackImportResult File,
@@ -89,6 +91,7 @@ public sealed partial class MapViewModel
             }
         }
         _localTrackPhotos = images;
+        VisibleLibraryTracks = results.SelectMany(f => f.Tracks).ToArray();
         await _bridge.SendAsync(MapProtocol.SerializeCommand("SetLocalTrackPreview", new
         {
             geoJson = new { type = "FeatureCollection", features },

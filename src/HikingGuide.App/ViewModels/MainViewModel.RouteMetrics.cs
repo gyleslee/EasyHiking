@@ -27,7 +27,7 @@ public sealed partial class MainViewModel
         var plan = _routePlan?.Plan;
         var app = System.Windows.Application.Current as App;
         var id = app?.GlobalSettingsService.Current.Terrain3D?.TerrainDemDatabaseId;
-        var database = app?.DemCatalog.Databases.FirstOrDefault(item => item.Id == id);
+        var database = app?.DemCatalog.Sources.FirstOrDefault(item => item.Id == id);
         if (plan is null || plan.Legs.Count == 0 || database is not { Status: DemDatabaseStatus.Ready } ||
             app?.DemProvider is not { } provider)
         {
@@ -146,7 +146,7 @@ public sealed partial class MainViewModel
             RoutePlanningPoints.Add(new(index + 1,
                 point.Type switch { RouteControlPointType.Start => "起点", RouteControlPointType.End => "终点", _ => "途经点" },
                 CoordinateDisplay.Pair(point.Coordinate.Latitude, point.Coordinate.Longitude),
-                leg?.Mode switch { RouteLegMode.Manual => "手绘", RouteLegMode.Gol => "GOL", RouteLegMode.BRouter => "BRouter", _ => "—" },
+                leg?.Mode switch { RouteLegMode.VisibleTracks => "轨迹路由", RouteLegMode.Manual => "手绘", RouteLegMode.Gol => "GOL", RouteLegMode.BRouter => "BRouter", _ => "—" },
                 leg is null ? "—" : FormatPlanningDistance(leg.DistanceMeters),
                 summary?.AscentMeters is double up ? $"{up:F0} m{incomplete}" : pending ? "计算中" : "—",
                 summary?.DescentMeters is double down ? $"{down:F0} m{incomplete}" : pending ? "计算中" : "—"));

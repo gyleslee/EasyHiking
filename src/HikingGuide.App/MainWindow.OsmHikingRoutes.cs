@@ -19,7 +19,14 @@ public partial class MainWindow
         await PlaceSearch.OpenExternalTrackAsync(track);
     }
 
-    internal async Task ShowOsmRoutePropertiesAsync(CancellationToken token)
+    internal async Task RevealLocalTracksAsync()
+    {
+        if (_localTracksTab.Visibility != Visibility.Visible)
+            await SetPanelVisibilityAsync("LocalTracks", true);
+        BottomTabs.SelectedItem = _localTracksTab;
+    }
+
+    internal async Task ShowObjectPropertiesAsync(CancellationToken token)
     {
         if (PropertiesPanel.Visibility != Visibility.Visible)
             await SetPanelVisibilityAsync("Properties", true);

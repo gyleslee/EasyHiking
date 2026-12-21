@@ -94,10 +94,10 @@ internal sealed partial class LocalTrackPanel
         }, projects.Length > 0);
     }
 
-    private void Mount()
+    private void Mount(Window? dialogOwner = null)
     {
         var picker = new OpenFolderDialog { Title = "选择轨迹文件夹", Multiselect = true };
-        if (picker.ShowDialog(Owner) != true) return;
+        if (picker.ShowDialog(dialogOwner ?? Owner) != true) return;
         var ignored = 0;
         foreach (var path in picker.FolderNames)
         {
@@ -145,7 +145,11 @@ internal sealed partial class LocalTrackPanel
             if (File.Exists(target) || Directory.Exists(target)) throw new IOException("该名称已存在。");
             if (folder)
                 RenameFolder(path, target);
-            else File.Move(path, target);
+            else
+            {
+                File.Move(path, target);
+                if (_remembered.Remove(path)) _remembered.Add(target);
+            }
             SaveState(); QueueScan();
             await ClearPreviewAsync();
         });
@@ -176,6 +180,11 @@ internal sealed partial class LocalTrackPanel
         Directory.Move(path, target);
         string? Remap(string? value) => value is null || !LocalTrackIndex.Contains(path, value) ? value
             : LocalTrackIndex.Paths.Equals(path, value) ? target : Path.Combine(target, Path.GetRelativePath(path, value));
+        foreach (var original in _remembered.Where(p => LocalTrackIndex.Contains(path,p)).ToArray())
+        {
+            _remembered.Remove(original);
+            _remembered.Add(Remap(original)!);
+        }
         _state.Roots = _state.Roots.Select(value => Remap(value)!).ToList();
         _state.Expanded = _state.Expanded.Select(value => Remap(value)!).ToList();
         var renamedSelection = _selectedFolderPaths.Select(value => Remap(value)!).ToArray();
@@ -361,7 +370,7 @@ internal sealed partial class LocalTrackPanel
             MessageBox.Show(Owner, message, "轨迹导入结果");
         });
 
-    private Task ExportImagesAsync(TrackIndexRow[] rows) => RunAsync("正在读取标注图片信息…", async token =>
+    private Task ExportImagesAsync(TrackIndexRow[] rows, string? testDirectory = null) => RunAsync("正在读取标注图片信息…", async token =>
     {
         var sources = new List<(string Name, TrackImportResult Result)>();
         var errors = new List<string>();
@@ -371,22 +380,47 @@ internal sealed partial class LocalTrackPanel
             if (result.IsSuccess) sources.Add((row.Name, result));
             else errors.AddRange(result.Errors.Select(error => error.Message));
         }
-        await LocalTrackOperations.PromptImageExportAsync(sources, _ => rows[0].Folder, token: token);
-        foreach (var row in rows)
+        var changed = new HashSet<string>(LocalTrackIndex.Paths);
+        try
         {
-            _previewCache.Remove(row.Path);
-            var replacement = Path.ChangeExtension(row.Path, ".kmz");
-            if (File.Exists(row.Path) || !File.Exists(replacement)) continue;
-            var updated = new TrackIndexRow(replacement, row.Bytes, row.Stamp, row.Stats, row.Error) { ShownOnMap = row.ShownOnMap };
-            if (_visibleTracks.Remove(row.Path)) _visibleTracks[replacement] = updated;
-            _transientTracks = _transientTracks.Select(item => LocalTrackIndex.Paths.Equals(item.Path, row.Path) ? updated : item).ToArray();
-            if (LocalTrackIndex.Paths.Equals(_pickedPath, row.Path)) _pickedPath = replacement;
+            await LocalTrackOperations.PromptImageExportAsync(sources, _ => rows[0].Folder, token: token,
+                automationDirectory:testDirectory, automationReplace:testDirectory is not null,
+                onReplaced: path => changed.Add(path));
+        }
+        finally
+        {
+            QueueScan();
+            foreach (var row in rows) _previewCache.Remove(row.Path);
+            if (changed.Count > 0) ApplyKmzReplacements(changed);
         }
         await RefreshMapTracksAsync([]);
-        QueueScan();
-        ShowBatch($"读取了 {sources.Count} 个轨迹文件的标注。", errors);
+        if (testDirectory is null) ShowBatch($"读取了 {sources.Count} 个轨迹文件的标注。", errors);
     });
 
+    private void ApplyKmzReplacements(HashSet<string> changed)
+    {
+        var renamed = new Dictionary<string,string>(LocalTrackIndex.Paths);
+        var files = _snapshot.Files.ToArray();
+        for (var i=0; i<files.Length; i++)
+        {
+            var row=files[i];
+            if (!changed.Contains(row.Path)) continue;
+            var path=Path.ChangeExtension(row.Path,".kmz");
+            var file=new FileInfo(path);
+            if (!file.Exists) continue;
+            renamed[row.Path]=path;
+            _previewCache.Remove(path);
+            var updated=new TrackIndexRow(path,file.Length,file.LastWriteTimeUtc.Ticks,row.Stats,null)
+                { ShownOnMap=row.ShownOnMap };
+            files[i]=updated;
+            if (_remembered.Remove(row.Path)) _remembered.Add(path);
+            if (_visibleTracks.Remove(row.Path)) _visibleTracks[path]=updated;
+            _transientTracks=_transientTracks.Select(item=>LocalTrackIndex.Paths.Equals(item.Path,row.Path)?updated:item).ToArray();
+            if (LocalTrackIndex.Paths.Equals(_pickedPath,row.Path)) _pickedPath=path;
+        }
+        _snapshot=_snapshot with { Files=files };
+        UpdateLists(true,true,renamed);
+    }
     private async Task DuplicateAsync(TrackIndexRow[] rows, bool compareAgainstAll)
     {
         var mode = Choose("检测重复轨迹", "文件完全相同", "线路高度相似");

@@ -14,7 +14,7 @@ public interface IOfflineMapTileFetcher
 public static class OfflineMapSourceIdentity
 {
     public static string RawCache(MapSourceDefinition source)=>Hash(JsonSerializer.Serialize(new {source.UrlTemplate,source.UserAgent,source.Referer,Headers=source.Headers.OrderBy(h=>h.Key,StringComparer.OrdinalIgnoreCase).ToArray()}));
-    public static string Fingerprint(MapSourceDefinition source)=>Hash($"offline-raster-wgs84-v1/{source.CoordinateSystem}/{RawCache(source)}");
+    public static string Fingerprint(MapSourceDefinition source)=>Hash($"offline-raster-wgs84-v1{(source.TileSize == 256 ? "" : "-" + source.TileSize)}/{source.CoordinateSystem}/{RawCache(source)}");
     private static string Hash(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     public static string? DownloadRestriction(MapSourceDefinition source)
     {

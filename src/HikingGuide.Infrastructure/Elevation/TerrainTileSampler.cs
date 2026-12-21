@@ -11,7 +11,8 @@ public sealed class TerrainTileSampler(DemDatabaseCatalog catalog,DemElevationPr
 {
     public TerrainDemChoice? Describe(Guid id)
     {
-        var db=catalog.Databases.FirstOrDefault(d=>d.Id==id);
+        var db=catalog.Sources.FirstOrDefault(d=>d.Id==id);
+        if(db!=null&&(OnlineDem.Remote(id)||id==OnlineDem.Auto))return new(id,db.Name,id == OnlineDem.Auto ? "自动高程（按数据库优先级自动切换）" : db.Name + " · 垂直基准未统一",id==OnlineDem.Auto?(catalog.Online!.Policy.Mode is 1 or 3?catalog.Online.Order.Where(catalog.Online.Enabled).Select(k=>Math.Max(0,catalog.Online.Level(k)-(k==OnlineDem.Aws?1:0))).DefaultIfEmpty(12).Max():14):Math.Max(0,catalog.Online!.Level(id)-(id==OnlineDem.Aws?1:0)));
         var entries=catalog.GetEntries(id);
         if(db is not {Status:DemDatabaseStatus.Ready}||!Directory.Exists(db.RootPath)||entries.Count==0)return null;
         var resolutions=entries.Select(e=>e.ResolutionMeters).Where(r=>double.IsFinite(r)&&r>0).ToArray();
@@ -24,11 +25,11 @@ public sealed class TerrainTileSampler(DemDatabaseCatalog catalog,DemElevationPr
     public async Task<IReadOnlyList<TerrainDemChoice>> AvailableAsync(CancellationToken token=default)=>await Task.Run(()=>
     {
         var result=new List<TerrainDemChoice>();
-        foreach(var db in catalog.Databases)
+        foreach(var db in catalog.Sources)
         {
             token.ThrowIfCancellationRequested();var choice=Describe(db.Id);if(choice is null)continue;
             // 至少一个实际像元可采样；名称/有效索引不等于可读高程。
-            var valid=catalog.GetEntries(db.Id).Take(16).Any(entry=>
+            var valid=OnlineDem.Remote(db.Id)||db.Id==OnlineDem.Auto||catalog.GetEntries(db.Id).Take(16).Any(entry=>
             {
                 var b=entry.Wgs84Coverage;
                 return provider.SampleDetailed(db.Id,new GeoCoordinate((b.MinLatitude+b.MaxLatitude)/2,(b.MinLongitude+b.MaxLongitude)/2),token).Status==DemSampleStatus.Valid;
@@ -52,13 +53,14 @@ public sealed class TerrainTileSampler(DemDatabaseCatalog catalog,DemElevationPr
             var longitude=TerrainRgb.Coordinate(z,x,y,col-border+.5,.5).Longitude;
             return ((longitude+180)%360+360)%360-180;
         }).ToArray();
+        var read=provider.Raster(id,z,x,y,token);
         var coordinates=new GeoCoordinate[size];
         for(var row=0;row<size;row++)
         {
             token.ThrowIfCancellationRequested();checkViewport?.Invoke();
             var latitude=TerrainRgb.Coordinate(z,x,y,.5,row-border+.5).Latitude;
             for(var col=0;col<coordinates.Length;col++)coordinates[col]=new(latitude,longitudes[col]);
-            var samples=provider.SampleDenseRow(id,coordinates,token);
+            var samples=read(coordinates);
             for(var col=0;col<size;col++)
             {
                 var p=coordinates[col];var sample=samples[col];

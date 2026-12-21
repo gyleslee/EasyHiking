@@ -56,7 +56,7 @@ public sealed class FavoriteEditorWindow : Window
         }
         AddRow(stack, "纬度（WGS84）", _latitude); AddRow(stack, "经度（WGS84）", _longitude); AddRow(stack, "固定记录海拔（米，可空）", _elevation);
         _elevation.TextChanged += (_, _) => { if (!_settingElevation) { _elevationEdits++; _elevationKind = FavoriteElevationSourceKind.Manual; _elevationReference = null; } };
-        var databases=((App)System.Windows.Application.Current).DemCatalog.Databases;
+        var databases=((App)System.Windows.Application.Current).DemCatalog.Sources;
         _dem.ItemsSource=databases;
         _dem.SelectedItem=details is null?databases.FirstOrDefault():databases.FirstOrDefault(d=>point.ElevationSourceReference?.StartsWith(d.Id.ToString("D"),StringComparison.OrdinalIgnoreCase)==true);
         AddRow(stack,"选择高程数据库（选择后自动读取）",_dem);

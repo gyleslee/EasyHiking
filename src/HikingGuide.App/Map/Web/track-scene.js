@@ -1,7 +1,7 @@
 // One camera LOD and one GeoJSON source for track colour, guide colour and arrows.
-import { prepareTrackArrowRuns, trackArrowLayoutProfile, trackArrowSpacingPixels, trackChevronPolygons } from "./track-arrow-layout.js";
+import { trackArrowSpacingPixels, trackChevronPolygons } from "./track-arrow-layout.js";
 export const trackArrowProfile = Object.freeze({
-  imageWidth: 512, imageHeight: 256
+  imageWidth: 96, imageHeight: 80
 });
 export const trackArrowImages = ["dark", "light"].flatMap(tone =>
   ["narrow", "wide"].map(size => `track-chevron-${tone}-${size}`));
@@ -17,11 +17,14 @@ export function trackArrowTone(properties) {
   return (luminance + .05) / (darkLuminance + .05) >= 1.05 / (luminance + .05) ? "dark" : "light";
 }
 
-export function trackArrowPattern(selection = {}) {
-  const selected = ["any",
+function arrowSelected(selection) {
+  return ["any",
     ["in", ["get", "trackId"], ["literal", selection.trackIds || []]],
     ["in", ["get", "splitSectionId"], ["literal", selection.sectionIds || []]],
     ["==", ["get", "guideSegmentId"], selection.guideSegmentId || "__none__"]];
+}
+export function trackArrowPattern(selection = {}) {
+  const selected=arrowSelected(selection);
   return ["concat", "track-chevron-", ["case", selected, "dark", ["get", "arrowTone"]], "-",
     ["case", ["any", selected, ["==", ["get", "isActive"], true], ["==", ["get", "guideVisible"], true]], "wide", "narrow"]];
 }
@@ -32,8 +35,8 @@ export function visibleTrackChunks(features,bounds) {
   return features.filter(f=>{const b=f.__displayBounds;return !b||b[2]>=bounds.west-dx&&b[0]<=bounds.east+dx&&b[3]>=bounds.south-dy&&b[1]<=bounds.north+dy;});
 }
 export class TrackScene {
-  constructor(map){this.map=map;this.features=[];this.shown=[];this.layoutKey="";this.timer=null;this.arrowRuns=new WeakMap();
-    map.on("moveend",()=>{clearTimeout(this.timer);this.timer=setTimeout(()=>this.refresh(),80);});
+  constructor(map){this.map=map;this.features=[];
+
     map.on("zoom",()=>this.updateArrows());map.on("moveend",()=>this.updateArrows());
   }
   setDisplayStyles(styles) {
@@ -60,7 +63,7 @@ export class TrackScene {
     } else {
       this.features = features;
     }
-    this.refresh();
+    this.map.getSource("tracks")?.setData({type:"FeatureCollection",features:this.features});
     this.updateArrows();
     this.setArrowSelection(this.arrowSelection);
   }
@@ -73,30 +76,23 @@ export class TrackScene {
     const key=JSON.stringify(expression);
     if(this.arrowSelectionKey===key)return;
     this.arrowSelectionKey=key;
-    this.map.setPaintProperty("track-direction-arrows","line-pattern",expression);
-  }
-  refresh(){let b;try{const v=this.map.getBounds();b={west:v.getWest(),east:v.getEast(),south:v.getSouth(),north:v.getNorth()};}catch{return;}
-    const shown=visibleTrackChunks(this.features,b),zoom=this.map.getZoom(),spacing=trackArrowSpacingPixels(zoom,this.map.getPitch()),layoutKey=zoom.toFixed(3)+":"+spacing;
-    if (this.layoutKey === layoutKey && shown.length === this.shown.length &&
-        shown.every((feature, index) => feature === this.shown[index])) return;
-    this.layoutKey = layoutKey;
-    this.shown = shown;
-    const prepared=shown.flatMap(f=>{let saved=this.arrowRuns.get(f);if(saved?.key!==layoutKey){saved={key:layoutKey,runs:prepareTrackArrowRuns(f,zoom,{...trackArrowLayoutProfile,spacingPixels:spacing})};this.arrowRuns.set(f,saved);}return saved.runs;});
-    this.map.getSource("tracks")?.setData({type:"FeatureCollection",features:prepared});
+    this.map.setLayoutProperty("track-direction-arrows","icon-image",expression);
+    const selected=arrowSelected(selection);
+    this.map.setLayoutProperty("track-direction-arrows","symbol-sort-key",["case",selected,0,["==",["get","isActive"],true],1,2]);
   }
   updateArrows(){const map=this.map;if(!map.getLayer("track-direction-arrows"))return;
     const profile=trackArrowProfile,spacing=trackArrowSpacingPixels(map.getZoom(),map.getPitch());
-    const width=spacing/(profile.imageWidth/profile.imageHeight),key=spacing+":"+Math.round(map.getPitch())+":"+(this.displayStyleKey||"");
+    const key=Math.round(map.getPitch())+":"+(this.displayStyleKey||"");
     if(this.arrowImageKey===key&&trackArrowImages.every(id=>map.hasImage(id)))return;
     this.arrowImageKey=key;
-    const units=profile.imageHeight/width,metrics={spacingPixels:spacing,categories:{}};
+    const units=2,metrics={spacingPixels:spacing,categories:{}};
     const paint=(id,lineWidth,tone)=>{
       const shape=trackChevronPolygons(lineWidth,map.getPitch()),canvas=document.createElement("canvas");canvas.width=profile.imageWidth;canvas.height=profile.imageHeight;
       const c=canvas.getContext("2d");c.translate(profile.imageWidth/2,profile.imageHeight/2);c.scale(units,units);
       const fill=(points,color)=>{c.beginPath();c.moveTo(...points[0]);for(const point of points.slice(1))c.lineTo(...point);c.closePath();c.fillStyle=color;c.fill();};
       for(const symbol of shape.symbols){fill(symbol.outer,tone==="dark"?"#ffffff":"#111111");fill(symbol.inner,tone==="dark"?"#111111":"#ffffff");}
       const image=c.getImageData(0,0,profile.imageWidth,profile.imageHeight);
-      if(map.hasImage(id))map.updateImage(id,image);else map.addImage(id,image);
+      if(map.hasImage(id))map.updateImage(id,image);else map.addImage(id,image,{pixelRatio:units});
       return {lineWidth:shape.lineWidth,height:shape.height,length:shape.length,edgeInsetPixels:shape.edgeInsetPixels};
     };
     for(const tone of ["dark","light"])for(const size of ["narrow","wide"])paint(`track-chevron-${tone}-${size}`,size==="wide"?4:3,tone);
@@ -105,7 +101,7 @@ export class TrackScene {
     if(this.displayStyles)for(const [category,base] of [["selectedMainGuide","mainGuide"],["selectedOrdinary","ordinary"]])for(const tone of ["dark","light"])
       metrics.categories[category]=paint(`track-display-chevron-${category}-${tone}`,Math.max(this.displayStyles.selected.width,this.displayStyles[base].width),tone);
     this.arrowMetrics=metrics;
-    map.setPaintProperty("track-direction-arrows","line-width",width);
+
   }
 }
 

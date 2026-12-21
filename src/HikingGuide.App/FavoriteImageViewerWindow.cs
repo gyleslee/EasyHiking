@@ -1,4 +1,4 @@
-﻿using System.Windows;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -43,7 +43,7 @@ public sealed class FavoriteImageViewerWindow:Window
         {
             tools.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             Width = Math.Ceiling(tools.DesiredSize.Width + 24);
-            if (_navigate is not null && Owner is { } owner &&
+            if (_navigate is not null && !RestoreMarkerPosition() && Owner is { } owner &&
                 PresentationSource.FromVisual(owner)?.CompositionTarget is { } target)
             {
                 var right = owner.PointToScreen(new Point(owner.ActualWidth - 12, 0));
@@ -53,6 +53,7 @@ public sealed class FavoriteImageViewerWindow:Window
             else _status.Text = "此标注没有图片。";
             RefreshNavigation();
         };
+        Closing+=(_,_)=>{if(_navigate is not null && IsLoaded) SaveMarkerPosition();};
         Closed+=(_,_)=>_request?.Cancel();
         _scroll.PreviewMouseWheel+=(_,e)=>{Zoom(e.Delta>0?1.2:1/1.2);e.Handled=true;};
         _photo.MouseLeftButtonDown+=(_,e)=>{if(e.ClickCount==2){Fit();return;}_drag=e.GetPosition(_scroll);_offset=new(_scroll.HorizontalOffset,_scroll.VerticalOffset);_photo.CaptureMouse();};
@@ -61,6 +62,37 @@ public sealed class FavoriteImageViewerWindow:Window
     }
     private void RefreshNavigation(){_previous.IsEnabled=_navigate is null?_items.Count>0:_canNavigate?.Invoke(-1)==true;_next.IsEnabled=_navigate is null?_items.Count>0:_canNavigate?.Invoke(1)==true;}
     private void Move(int step){if(_navigate is null){if(_items.Count>0)_choice.SelectedIndex=(_choice.SelectedIndex+step+_items.Count)%_items.Count;return;}if(_canNavigate?.Invoke(step)!=true)return;var group=_navigate(step);if(group is null||group.Items.Count==0)return;_items=group.Items;_viewerTitle=group.Title;_choice.ItemsSource=_items;_choice.SelectedIndex=0;RefreshNavigation();}
+    private static string PositionPath => System.IO.Path.Combine(
+        new HikingGuide.Infrastructure.Projects.ApplicationDataPaths().RootDirectory,"marker-viewer-position.json");
+
+    private bool RestoreMarkerPosition()
+    {
+        try
+        {
+            if (!System.IO.File.Exists(PositionPath)) return false;
+            var xy=System.Text.Json.JsonSerializer.Deserialize<double[]>(System.IO.File.ReadAllText(PositionPath));
+            if (xy is not { Length: 2 } || !double.IsFinite(xy[0]) || !double.IsFinite(xy[1])) return false;
+            if (xy[0]<SystemParameters.VirtualScreenLeft || xy[1]<SystemParameters.VirtualScreenTop ||
+                xy[0]+100>SystemParameters.VirtualScreenLeft+SystemParameters.VirtualScreenWidth ||
+                xy[1]+50>SystemParameters.VirtualScreenTop+SystemParameters.VirtualScreenHeight) return false;
+            Left=xy[0]; Top=xy[1];
+            return true;
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { return false; }
+    }
+
+    private void SaveMarkerPosition()
+    {
+        var bounds=WindowState==WindowState.Normal ? new Rect(Left,Top,ActualWidth,ActualHeight) : RestoreBounds;
+        if (bounds.IsEmpty || !double.IsFinite(bounds.Left) || !double.IsFinite(bounds.Top)) return;
+        try
+        {
+            var path=PositionPath;
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+            System.IO.File.WriteAllText(path,System.Text.Json.JsonSerializer.Serialize(new[]{bounds.Left,bounds.Top}));
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException) { }
+    }
     private async Task ShowAsync(){_request?.Cancel();_request?.Dispose();_request=new();var token=_request.Token;var i=_choice.SelectedIndex;if(i<0)return;_status.Text="正在读取图片…";_photo.Source=null;try{var b=await _items[i].Load(token);if(token.IsCancellationRequested)return;_photo.Source=b;_photo.Width=b.PixelWidth;_photo.Height=b.PixelHeight;_rotation=0;Fit();Title=$"{_viewerTitle}｜{i+1}/{_items.Count}｜{_items[i].Name}";}catch(OperationCanceledException){}catch(Exception e){if(!token.IsCancellationRequested)_status.Text="图片读取失败："+e.Message;}}
     private void Fit(){if(_photo.Source is not BitmapSource b)return;var turn=_rotation%180!=0;_zoom=Math.Clamp(Math.Min(Math.Max(100,_scroll.ActualWidth-28)/(turn?b.PixelHeight:b.PixelWidth),Math.Max(100,_scroll.ActualHeight-28)/(turn?b.PixelWidth:b.PixelHeight)),.01,16);Transform();}
     private void Zoom(double factor){if(_photo.Source is null)return;var x=_scroll.HorizontalOffset+_scroll.ViewportWidth/2;var y=_scroll.VerticalOffset+_scroll.ViewportHeight/2;var old=_zoom;_zoom=Math.Clamp(_zoom*factor,.01,32);Transform();_scroll.UpdateLayout();_scroll.ScrollToHorizontalOffset(x*_zoom/old-_scroll.ViewportWidth/2);_scroll.ScrollToVerticalOffset(y*_zoom/old-_scroll.ViewportHeight/2);}

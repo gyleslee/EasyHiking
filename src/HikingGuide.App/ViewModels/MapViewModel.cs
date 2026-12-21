@@ -67,7 +67,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         ? _bridge.SendAsync(MapProtocol.SerializeCommand("FlyToFavorite", new { favoriteId = point.Id,
             latitude = point.Latitude, longitude = point.Longitude,
             minimumZoom = new HikingGuide.Core.Favorites.FavoriteMapStyleProfile().MinimumLocateZoom }, revision: _favoritesRevision)) : Task.CompletedTask;
-    public async Task<bool> LocatePlaceAsync(GeoCoordinate coordinate, int zoom, string name)
+    public async Task<bool> LocatePlaceAsync(GeoCoordinate coordinate, int? zoom, string name)
     {
         if (_bridge?.IsReady != true) return false;
         coordinate.Validate();
@@ -238,6 +238,18 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
     }
     public string MapStatusText { get => _mapStatusText; private set => SetField(ref _mapStatusText, value); }
     internal string? LastTileErrorMessage { get; private set; }
+    private CancellationTokenSource? pointerDem;
+    private async void PointerHeight(double lat,double lon){
+        pointerDem?.Cancel();var c=pointerDem=new();
+        try{
+            await Task.Delay(600,c.Token);
+            if(System.Windows.Application.Current is App app&&app.DemProvider is {} dem&&app.DemCatalog.Online!=null){
+                var sample=await Task.Run(()=>dem.SampleDetailed(HikingGuide.Infrastructure.Elevation.OnlineDem.Auto,new(lat,lon),c.Token),c.Token);
+                if(!c.IsCancellationRequested&&sample.ElevationMeters is {} h)MouseCoordinateText+=$" · {h:F1} m {app.DemCatalog.Get(sample.DemDatabaseId).Name}";
+            }
+        }catch(Exception){/* Pointer readouts are optional. */}
+        finally{if(pointerDem==c)pointerDem=null;c.Dispose();}
+    }
     public string MouseCoordinateText { get => _mouseCoordinateText; private set => SetField(ref _mouseCoordinateText, value); }
     public string ZoomText { get => _zoomText; private set => SetField(ref _zoomText, value); }
     public bool IsTrackEditing => _editingTrack is not null && _editingSessionId.HasValue;
@@ -365,7 +377,9 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         _editingTrack = track;
         _editingSessionId = editSessionId;
         _editingGeometryRevision = geometryRevision;
-        _temporaryVisibleTrackId = revealHiddenTrack ? track.Id : null;
+        // A visible edit target must never override a later explicit hide.
+        _temporaryVisibleTrackId = revealHiddenTrack && !MapLayerVisibility.IsTrackVisible(project.Settings.Map, track.Id)
+            ? track.Id : null;
         NotifyTrackEditContext();
         // 可见轨迹间换目标无需重算或重发全部 GeoJSON，只有临时显隐真正改变时刷新。
         var requiresVisibilityRefresh = previousTemporaryTrackId != track.Id &&
@@ -380,7 +394,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
 
     public Task UpdateTrackEditContextAsync(Track track, Guid editSessionId) =>
         ReferenceEquals(_editingTrack, track) && _project?.Tracks.Contains(track) == true
-            ? BeginTrackEditAsync(track, editSessionId) : Task.CompletedTask;
+            ? BeginTrackEditAsync(track, editSessionId, _temporaryVisibleTrackId == track.Id) : Task.CompletedTask;
 
     public async Task EndTrackEditAsync()
     {
@@ -433,6 +447,8 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
             ? _bridge.SendAsync(MapProtocol.SerializeCommand("EndRoutePlanning", null,
                 _project.Id, _revision)) : Task.CompletedTask;
 
+    internal bool ShowPlanningViaPoints { get; set; }
+
     public Task SetRoutePreviewAsync(RoutePlan? plan, string? trackColor = null)
     {
         if (_bridge?.IsReady != true || _project is null) return Task.CompletedTask;
@@ -452,7 +468,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
                 coordinates = new[] { point.Coordinate.Longitude, point.Coordinate.Latitude } }
         }).ToArray() ?? [] };
         return _bridge.SendAsync(MapProtocol.SerializeCommand("SetRoutePreview",
-            new { legs, points }, _project.Id, _revision));
+            new { legs, points, showVia = ShowPlanningViaPoints }, _project.Id, _revision));
     }
 
     public Task SetTrackEditHandlesAsync(Track track, Guid editSessionId,
@@ -563,6 +579,11 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
     }
 
     public async Task NotifyProjectDataChangedAsync() => await SetProjectAsync(_project);
+
+    public void ClearTemporaryVisibility(Guid trackId)
+    {
+        if (_temporaryVisibleTrackId == trackId) _temporaryVisibleTrackId = null;
+    }
 
     public Task RefreshVisibilityAsync() => _project is null ? Task.CompletedTask :
         RebuildDisplayDataAsync(GetProjectZoom(_project), _revision);
@@ -924,7 +945,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
         if(styleOnly && _mapThemeSignature==themeSignature) return;
         var settingsRevision=++_mapSettingsRevision;
         static object OnlinePayload(UnifiedMapMember member, MapSourceDefinition source, IReadOnlyList<string> templates) =>
-            new { memberKey = member.Id, source = source.Id, online = true, isVector = false, tileSize = 256,
+            new { memberKey = member.Id, source = source.Id, online = true, isVector = false, tileSize = source.TileSize,
                 source.MinZoom, source.MaxZoom, templates, opacity = member.Opacity };
         object Payload(RasterLayerSlot slot)
         {
@@ -945,7 +966,7 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
                 baseConfig.Members.Any(member => member.Enabled && member.Online && onlineTemplates.ContainsKey(member.FileId)) &&
                 !baseConfig.Members.Any(member => member.Enabled && !member.Online && compositionFiles.ContainsKey(member.FileId)))
                 offlineBase = false;
-            return new {sourceId=slot.Source?.Id,name=slot.Source?.Name,templates=slot.Templates,vector,theme,offline,vectorMaxZoom=isMapsforge?21:14,
+            return new {sourceId=slot.Source?.Id,name=slot.Source?.Name,templates=slot.Templates,tileSize=slot.Source?.TileSize??256,vector,theme,offline,vectorMaxZoom=isMapsforge?21:14,
                 offlineBase,minZoom=slot.Source?.MinZoom??0,maxZoom=slot.Source?.MaxZoom??19,opacity=slot.Opacity,visible=slot.Visible,attribution=slot.Source?.Attribution??""};
         }
         await _bridge.SendAsync(MapProtocol.SerializeCommand("SetMapLayerStack",new {settingsRevision,markerDisplayMode=MarkerDisplayMode,@base=Payload(registered[0]),overlay1=Payload(registered[1]),overlay2=Payload(registered[2])}));
@@ -1112,8 +1133,10 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
             case "MouseMoved":
                 if (value.Latitude.HasValue && value.Longitude.HasValue)
                     MouseCoordinateText = $"经纬度：{CoordinateDisplay.Pair(value.Latitude.Value, value.Longitude.Value)}";
+                if(value.Latitude is {} pLat&&value.Longitude is {} pLon)PointerHeight(pLat,pLon);
                 break;
             case "MouseLeft":
+                pointerDem?.Cancel();
                 MouseCoordinateText = "经纬度：—";
                 break;
             case "TrackSelectionCleared":
@@ -1152,10 +1175,10 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
                 TrackEditRequested?.Invoke(this, value);
                 break;
             case "WaypointClicked":
-                RequestSelection(MapSelectionKind.Waypoint, value.WaypointId);
+                RequestSelection(MapSelectionKind.Waypoint, value.WaypointId,value.CtrlKey);
                 break;
             case "GuideNodeClicked":
-                RequestSelection(MapSelectionKind.GuideNode, value.GuideNodeId);
+                RequestSelection(MapSelectionKind.GuideNode, value.GuideNodeId,value.CtrlKey);
                 break;
             case "GuideSegmentClicked":
                 RequestSelection(MapSelectionKind.GuideSegment, value.GuideSegmentId);
@@ -1261,7 +1284,8 @@ public sealed partial class MapViewModel : ViewModelBase, IDisposable
                 active.MarkDirty();
             });
             var bucket = _profile.GetCacheZoomBucket(value.Zoom!.Value);
-            if (bucket != _lastZoomBucket) await RebuildDisplayDataAsync(value.Zoom.Value, revision);
+            // 缩小时保留已经发布的高精度几何，项目变更仍走独立的刷新流程。
+            if (bucket > _lastZoomBucket) await RebuildDisplayDataAsync(value.Zoom.Value, revision);
         }
         catch (OperationCanceledException) { }
     }

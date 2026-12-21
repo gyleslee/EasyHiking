@@ -8,6 +8,8 @@ public sealed class ElevationAnalysisCoordinator
 {
     private readonly DemDatabaseCatalog _catalog;
     private readonly IElevationProvider _provider;
+    private IElevationProvider Series(Guid id,ElevationTargetDescriptor snapshot,CancellationToken token)=>
+        _provider is DemElevationProvider dem?dem.ForSeries(id,snapshot.GeometryParts.SelectMany(s=>s.Points).Select(p=>p.Coordinate),token):_provider;
     private readonly StandardElevationAnalysisV1 _engine = new();
 
     public async Task<ElevationAnalysisResult> EnsureTerrainClassificationAsync(HikingProject project,
@@ -35,7 +37,7 @@ public sealed class ElevationAnalysisCoordinator
             raw = await Task.Run(async () =>
             {
                 if (result.Source.SourceType == ElevationSourceType.Dem)
-                    return await UniformTerrainSampler.SampleDemAsync(snapshot.GeometryParts, result.Source.DemDatabaseId!.Value, _provider, profile.SampleSpacingMeters, cancellationToken);
+                    return await UniformTerrainSampler.SampleDemAsync(snapshot.GeometryParts, result.Source.DemDatabaseId!.Value, Series(result.Source.DemDatabaseId.Value,snapshot,cancellationToken), profile.SampleSpacingMeters, cancellationToken);
                 return _engine.BuildGrid(snapshot, new ElevationAnalysisProfile(profile.SampleSpacingMeters, 0, profile.SlopeWindowMeters))
                     .Select(p => new TerrainElevationSample(p.PartIndex, p.DistanceMeters, p.Coordinate, p.GpsElevationMeters)).ToArray();
             }, cancellationToken);
@@ -140,7 +142,7 @@ public sealed class ElevationAnalysisCoordinator
         if (database.Status == DemDatabaseStatus.Disconnected ||
             !Directory.Exists(database.RootPath))
             throw new InvalidOperationException("DEM高程数据库未连接，无法重新分析。");
-        if (database.ValidFileCount == 0)
+        if (database.ValidFileCount == 0 && !OnlineDem.Remote(database.Id)&&database.Id!=OnlineDem.Auto)
             throw new InvalidOperationException("当前DEM高程数据库没有有效栅格文件。");
         var snapshot = await Task.Run(() => Snapshot(project, target), cancellationToken);
         var source = new ElevationSourceDescriptor(ElevationSourceType.Dem, databaseId,
@@ -149,7 +151,7 @@ public sealed class ElevationAnalysisCoordinator
             cancellationToken);
         if (!forceRefresh && FindCached(project, snapshot, source, profile,
             geometryFingerprint) is { } cached) return cached;
-        var anyCoverage = await Task.Run(() => _engine.BuildGrid(snapshot, profile)
+        var anyCoverage = OnlineDem.Remote(databaseId)||databaseId==OnlineDem.Auto||_catalog.Online?.Policy.Fallback==true||await Task.Run(() => _engine.BuildGrid(snapshot, profile)
             .Any(point => _catalog.FindCovering(databaseId, point.Coordinate).Count > 0),
             cancellationToken);
         if (!anyCoverage)
@@ -172,7 +174,7 @@ public sealed class ElevationAnalysisCoordinator
             geometryFingerprint) is { } cached) return cached;
         var result = await Task.Run(async () =>
             await _engine.AnalyzeAsync(snapshot, source, profile,
-                source.SourceType == ElevationSourceType.Dem ? _provider : null,
+                source.SourceType == ElevationSourceType.Dem ? Series(source.DemDatabaseId!.Value,snapshot,cancellationToken) : null,
                 progress, cancellationToken), cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         // 迟到结果只能写回原项目，且不能冒充已变化的几何或DEM来源。
@@ -202,7 +204,7 @@ public sealed class ElevationAnalysisCoordinator
                 .FirstOrDefault();
     }
 
-    private static ElevationTargetDescriptor Snapshot(HikingProject project,
+    public static ElevationTargetDescriptor Snapshot(HikingProject project,
         ElevationTargetDescriptor target)
     {
         lock (project)

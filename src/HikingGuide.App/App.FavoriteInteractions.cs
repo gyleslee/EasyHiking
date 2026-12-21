@@ -19,7 +19,7 @@ public partial class App
     {
         map.ConfigureFavoriteSelection(FavoriteSelection);
         FavoriteMover = new(Favorites,
-            () => DemCatalog.Databases.Where(d => d.Status == DemDatabaseStatus.Ready && Directory.Exists(d.RootPath)).Select(d => new FavoriteDemSource(d.Id, d.Name)).ToArray(),
+            () => DemCatalog.Sources.Where(d => d.Status == DemDatabaseStatus.Ready && Directory.Exists(d.RootPath)).Select(d => new FavoriteDemSource(d.Id, d.Name)).ToArray(),
             (id, coordinate, token) => Task.Run(() => DemProvider?.SampleDetailed(id, coordinate, token).ElevationMeters, token));
         map.FavoritesEvent += async (_, e) =>
         {

@@ -137,6 +137,37 @@ public sealed class ExcelGuideExporter
             data.Add(row);
         }
         if (locationStart > 0 && locationStart < last) merges.Add($"{ColumnName(locationStart)}{mapping.HeaderStartRow}:{ColumnName(last)}{mapping.HeaderStartRow}");
+        // A shared overnight node belongs to the day ending there. Each plan has its own boundaries.
+        var summaries = new Dictionary<(int Column, int Row), string>();
+        var minimumHeights = new double[snapshot.Rows.Count];
+        for (int col = 1; col <= last; col++)
+        {
+            var plan = columns[col - 1];
+            if (!plan.Key.StartsWith("Plan:", StringComparison.Ordinal)) continue;
+            var days = snapshot.PlanTimings[Guid.Parse(plan.Key[5..])].Days.ToLookup(day => day.EndNodeId);
+            var letter = ColumnName(col);
+            int first = 0;
+            for (int end = 0; end < snapshot.Rows.Count; end++)
+            {
+                var group = days[snapshot.Rows[end].NodeId];
+                if (!group.Any()) continue;
+                var summary = string.Join('\n', group.Select(GuideDisplayFormats.Summary));
+                summaries[(col, first)] = summary;
+                if (end > first)
+                {
+                    merges.Add($"{letter}{mapping.BodyStartRow + first}:{letter}{mapping.BodyStartRow + end}");
+                    // Excel does not auto-fit wrapped text across vertically merged rows.
+                    if (!snapshot.HiddenKeys.Contains(plan.Key))
+                    {
+                        var width = Math.Max(1, (double)Prototype(plan).Width - 1);
+                        var lines = summary.Split('\n').Sum(line => Math.Ceiling(line.Sum(ch => ch < 128 ? 1 : 2) / width));
+                        var height = Math.Min(409, Math.Ceiling((lines * 16 + 4) / (end - first + 1)));
+                        for (int j = first; j <= end; j++) minimumHeights[j] = Math.Max(minimumHeights[j], height);
+                    }
+                }
+                first = end + 1;
+            }
+        }
         for (var i = 0; i < snapshot.Rows.Count; i++)
         {
             token.ThrowIfCancellationRequested(); var r = mapping.BodyStartRow + i;
@@ -145,12 +176,17 @@ public sealed class ExcelGuideExporter
             if (sample is not null) foreach (var a in sample.Attributes().Where(a => a.Name != "r")) row.SetAttributeValue(a.Name, a.Value);
             // 长文本及每日边界不固定行高，让WPS/Excel可以展开换行；基础行仍沿用模板。
             if (snapshot.Rows[i].Values.Any(v => v.Value is string text && (text.Contains('\n') || text.Length > 120))) { row.Attribute("ht")?.Remove(); row.Attribute("customHeight")?.Remove(); }
+            if (minimumHeights[i] > ((double?)row.Attribute("ht") ?? 15))
+            {
+                row.SetAttributeValue("ht", minimumHeights[i]);
+                row.SetAttributeValue("customHeight", 1);
+            }
             for (var col = 1; col <= last; col++)
             {
                 var c = columns[col - 1]; object? value = c.Key.StartsWith("RoadContinuation:", StringComparison.Ordinal) ? roadParts[i].ElementAtOrDefault(int.Parse(c.Key.Split(':')[1], CultureInfo.InvariantCulture)) : snapshot.Rows[i].Values.GetValueOrDefault(c.Key);
                 if (c.Key == "RoadCondition") value = roadParts[i][0];
                 if (c.Key.StartsWith("Plan:", StringComparison.Ordinal))
-                    value = string.Join('\n', snapshot.PlanTimings[Guid.Parse(c.Key[5..])].Days.Where(d => d.EndNodeId == snapshot.Rows[i].NodeId).Select(GuideDisplayFormats.Summary));
+                    value = summaries.GetValueOrDefault((col, i));
                 var prototype = Prototype(c); var style = c.Location ? 9 : prototype.BodyStyleIndex;
                 if (c.Key.StartsWith("Plan:", StringComparison.Ordinal)) style = LeftStyle(style);
                 else if (c.Time) style = timeStyleId;
@@ -210,7 +246,7 @@ public sealed class ExcelGuideExporter
         }
         var lastOutputRow = notesStart + lastNotes - mapping.NotesStartRow + userNotes.Length;
         oldData.ReplaceWith(data);
-        root.Element(Ns + "cols")?.ReplaceWith(new XElement(Ns + "cols", columns.Select((c, i) => new XElement(Ns + "col", new XAttribute("min", i + 1), new XAttribute("max", i + 1), new XAttribute("width", c.Location ? Math.Max(7, c.Header.Length * 2 + 2) : Prototype(c).Width), new XAttribute("customWidth", 1)))));
+        root.Element(Ns + "cols")?.ReplaceWith(new XElement(Ns + "cols", columns.Select((c, i) => new XElement(Ns + "col", snapshot.HiddenKeys.Contains(c.Key.StartsWith("RoadContinuation:")?"RoadCondition":c.Key)?new XAttribute("hidden",1):null, new XAttribute("min", i + 1), new XAttribute("max", i + 1), new XAttribute("width", c.Location ? Math.Max(7, c.Header.Length * 2 + 2) : Prototype(c).Width), new XAttribute("customWidth", 1)))));
         root.Element(Ns + "mergeCells")?.Remove();
         data.AddAfterSelf(new XElement(Ns + "mergeCells", new XAttribute("count", merges.Count), merges.Select(m => new XElement(Ns + "mergeCell", new XAttribute("ref", m)))));
         root.Element(Ns + "dimension")?.SetAttributeValue("ref", $"A1:{ColumnName(last)}{lastOutputRow}");
@@ -229,6 +265,31 @@ public sealed class ExcelGuideExporter
         var types = Read("[Content_Types].xml"); types.Root!.Elements().Where(e => removed.Contains(((string?)e.Attribute("PartName"))?.TrimStart('/') ?? "")).Remove();
         var replacements = new Dictionary<string, XDocument> { [mapping.SheetEntryPath] = worksheet, ["xl/styles.xml"] = styles, ["xl/workbook.xml"] = workbook, ["xl/_rels/workbook.xml.rels"] = rels, ["[Content_Types].xml"] = types };
         using var target = ZipFile.Open(output, ZipArchiveMode.Create);
+        if(snapshot.WeatherRows.Length>0)
+        {
+            const string id="rIdGuideWeather", part="worksheets/guideWeather.xml";
+            sheets.Add(new XElement(Ns+"sheet",new XAttribute("name","天气"),new XAttribute("sheetId",1+(int)guide.Attribute("sheetId")!),new XAttribute(Rel+"id",id)));
+            rels.Root.Add(new XElement(rels.Root.Name.Namespace+"Relationship",new XAttribute("Id",id),new XAttribute("Type",Rel.NamespaceName+"/worksheet"),new XAttribute("Target",part)));
+            types.Root!.Add(new XElement(types.Root.Name.Namespace+"Override",new XAttribute("PartName","/xl/"+part),new XAttribute("ContentType","application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml")));
+            var rows=snapshot.WeatherRows;
+            var body=new XElement(Ns+"sheetData");
+            var cols=new XElement(Ns+"cols");
+            for(int j=0;j<rows[0].Length;j++){
+                var width=j switch{0=>17,1=>9,2=>34,_=>Equals(rows[0][j],"天气风险")?46:23};
+                cols.Add(new XElement(Ns+"col",snapshot.HiddenKeys.Contains(snapshot.WeatherKeys[j])?new XAttribute("hidden",1):null,new XAttribute("min",j+1),new XAttribute("max",j+1),new XAttribute("width",width),new XAttribute("customWidth",1)));
+            }
+            for(int i=0;i<rows.Length;i++){
+                token.ThrowIfCancellationRequested();
+                var line=new XElement(Ns+"row",new XAttribute("r",i+1),new XAttribute("ht",i==0?30:23),new XAttribute("customHeight",1));
+                for(int j=0;j<rows[i].Length;j++)line.Add(Cell(j+1,i+1,rows[i][j],i==0?prototypes["GuideNodeName"].HeaderStyleIndex:0));
+                body.Add(line);
+            }
+            var pane=new XElement(Ns+"pane",new XAttribute("xSplit",3),new XAttribute("ySplit",1),new XAttribute("topLeftCell","D2"),new XAttribute("activePane","bottomRight"),new XAttribute("state","frozen"));
+            var weatherView=new XElement(Ns+"sheetViews",new XElement(Ns+"sheetView",new XAttribute("workbookViewId",0),pane));
+            var filter=new XElement(Ns+"autoFilter",new XAttribute("ref",$"A1:{ColumnName(rows[0].Length)}{rows.Length}"));
+            using var outputStream=target.CreateEntry("xl/"+part).Open();
+            new XDocument(new XElement(Ns+"worksheet",weatherView,cols,body,filter)).Save(outputStream);
+        }
         foreach (var entry in source.Entries)
         {
             token.ThrowIfCancellationRequested(); if (removed.Contains(entry.FullName)) continue;
@@ -242,7 +303,8 @@ public sealed class ExcelGuideExporter
         using var archive = ZipFile.OpenRead(path);
         XDocument Xml(string name) { using var input = archive.GetEntry(name)?.Open() ?? throw new InvalidDataException("导出缺少工作簿文件。"); return XDocument.Load(input); }
         var sheets = Xml("xl/workbook.xml").Descendants(Ns + "sheet").ToArray();
-        if (sheets.Length != 1 || (string?)sheets[0].Attribute("name") != "攻略数据") throw new InvalidDataException("导出工作表结构不正确。");
+        if(sheets.Length==2 && ((string?)sheets[1].Attribute("name")!="天气" || Xml("xl/worksheets/guideWeather.xml").Descendants(Ns+"row").Count()<expectedNodes+1))throw new InvalidDataException("天气工作表不完整。");
+        if (sheets.Length is <1 or >2 || (string?)sheets[0].Attribute("name") != "攻略数据") throw new InvalidDataException("导出工作表结构不正确。");
         var id = (string)sheets[0].Attribute(Rel + "id")!;
         var relation = Xml("xl/_rels/workbook.xml.rels").Root!.Elements().Single(r => (string?)r.Attribute("Id") == id);
         var sheetPath = new Uri(new Uri("https://template.local/xl/workbook.xml"), (string)relation.Attribute("Target")!).AbsolutePath.TrimStart('/');

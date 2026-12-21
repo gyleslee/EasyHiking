@@ -16,11 +16,11 @@ test('2D数字受面积和间距限制，避免相同海拔反复标注',()=>{
  for(let i=0;i<selected.length;i++)for(let j=i+1;j<selected.length;j++)assert.ok(Math.hypot(selected[i].x-selected[j].x,selected[i].y-selected[j].y)>=450);
 });
 
-test('Z13/14为100/100/200，Z15及以后为10/100/200',()=>{
- for(const z of [13,14,14.99])assert.deepEqual(contourIntervals(z),[100,100,200]);
- for(const z of [15,16,18,22])assert.deepEqual(contourIntervals(z),[10,100,200]);
- assert.equal(contourIntervals(12)[0],0);
- assert.deepEqual(contourIntervals(15,300,500),[500,100,200]);assert.deepEqual(contourIntervals(14,300,500),[300,100,200]);
+test('Z11至12为100米，Z13为50米，Z14起为10米',()=>{
+ for(const z of [11,12,12.99])assert.deepEqual(contourIntervals(z),[100,100,200]);
+ for(const z of [14,15,16,18,22])assert.deepEqual(contourIntervals(z),[10,100,200]);
+ assert.equal(contourIntervals(10)[0],0);assert.deepEqual(contourIntervals(13),[50,100,200]);assert.deepEqual(contourIntervals(13,300,500,25),[25,100,200]);
+ assert.deepEqual(contourIntervals(15,300,500),[500,100,200]);assert.deepEqual(contourIntervals(12,300,500),[300,100,200]);
 });
 test('俯视和2D保持原等高距，倾斜逐渐引入距离分区',()=>{
  assert.deepEqual(distanceWeights(20000,0),[1,0,0]);assert.deepEqual(distanceWeights(20000,15),[1,0,0]);

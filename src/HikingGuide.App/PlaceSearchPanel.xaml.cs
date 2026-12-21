@@ -459,7 +459,7 @@ public partial class PlaceSearchPanel : UserControl
         try
         {
             if (place.Spatial is { } hit) ShowSpatialDetails(hit);
-            Status.Text = await main.Map.LocatePlaceAsync(place.Coordinate, place.Zoom, place.Name)
+            Status.Text = await main.Map.LocatePlaceAsync(place.Coordinate, null, place.Name)
                 ? $"已定位：{place.Name}" : "地图尚未就绪，请稍后再次点击。";
         }
         catch (InvalidOperationException) { Status.Text = "地图尚未就绪，请稍后再次点击。"; }

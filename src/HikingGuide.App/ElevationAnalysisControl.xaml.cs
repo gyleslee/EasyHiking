@@ -199,7 +199,7 @@ public partial class ElevationAnalysisControl : UserControl
         var oldRight = (RightSource.SelectedItem as SourceChoice)?.DatabaseId;
         _updatingChoices = true;
         var choices = new List<SourceChoice> { new(null, "GPS原始海拔") };
-        choices.AddRange(app.DemCatalog.Databases.Select(database =>
+        choices.AddRange(app.DemCatalog.Sources.Select(database =>
             new SourceChoice(database.Id, $"{database.Name}（{(System.IO.Directory.Exists(database.RootPath) ? "已连接" : "目录未连接")}）")));
         _allSources = choices;
         LeftSource.ItemsSource = choices;

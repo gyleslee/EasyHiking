@@ -3,6 +3,14 @@ export const terrainSky = {"horizon-color":"#87CEEB","sky-color":"#B5E2F5","sky-
   "fog-color":"#87CEEB","fog-ground-blend":1,"horizon-fog-blend":0,"atmosphere-blend":0};
 
 export const flatMapZoom = 3;
+export const minimumTerrainZoom = 11;
+// Terrain camera adjustments can land just below an integer after zooming.
+// Snap the camera itself so worker tile choice and paint stops agree.
+export function settleTerrainZoom(map) {
+  const z = map.getZoom(), next = Math.ceil(z);
+  if (next >= minimumTerrainZoom && next > z && next - z < 0.005)
+    map.jumpTo({zoom:next + 0.000001});
+}
 // 混合投影会拉长球体轮廓，并与球形大气边缘错位。
 export const overviewProjection = {
   type: ["step", ["zoom"], "vertical-perspective", flatMapZoom, "mercator"]
@@ -22,7 +30,11 @@ export class Terrain3DController {
     map.on("movestart",()=>{if(this.state.enabled){this.pendingSince=performance.now();this.reportWork(false);}});
     map.on("moveend",()=>this.scheduleWork());
     map.on("remove",()=>{clearInterval(this.healthTimer);clearTimeout(this.workTimer);});
-    map.on("zoomend",()=>{if(this.state.enabled&&map.getZoom()<this.state.maxNativeZoom+1)this.fail(`当前缩放范围过大，请放大至Z${this.state.maxNativeZoom+1}或以上再启用3D地形。`);});
+    map.on("zoomend",()=>{
+      if(this.settlingZoom)return;
+      this.settlingZoom=true;
+      try { settleTerrainZoom(map); } finally { this.settlingZoom=false; }
+      if(this.state.enabled&&map.getZoom()<minimumTerrainZoom)this.fail(`当前缩放范围过大，请放大至Z${minimumTerrainZoom}或以上再启用3D地形。`);});
     map.on("error",e=>{
       if((e.sourceId||e.error?.sourceId)!=="terrain-dem-source")return;
       if(Number(e.error?.status)===410||/\b410\b/.test(e.error?.message||""))return;
@@ -85,14 +97,14 @@ export class Terrain3DController {
   paintGround() {
     // Vector maps may leave unclassified land visible between polygons.
     // That land needs the same neutral ground in 2D and 3D.
-    const color = this.skyEnabled && !this.offlineBase ? terrainSky["horizon-color"] : this.originalBackground;
-    this.map.setPaintProperty("background","background-color",color);
+    this.map.setPaintProperty("background","background-color",this.originalBackground);
   }
   update(state) {
     if(!Number.isFinite(state.terrainRevision)||state.terrainRevision<this.state.terrainRevision)return;
     if(state.enabled)this.map.setMaxPitch(85);
     const wasEnabled=this.state.enabled;const oldExaggeration=this.state.exaggeration;
     if(state.enabled&&state.camera){this.programmatic();this.map.jumpTo({center:[state.camera.longitude,state.camera.latitude],zoom:state.camera.zoom,bearing:state.camera.bearing,pitch:state.camera.pitch});}
+    if(state.enabled)settleTerrainZoom(this.map);
     const saved=this.camera();this.state=state;
     const identity=state.enabled?JSON.stringify([state.terrainUrlTemplate,state.maxNativeZoom]):null;
     const changedIdentity=identity!==this.identity;
@@ -100,12 +112,12 @@ export class Terrain3DController {
       this.map.setTerrain(null);
       if(this.map.getSource("terrain-dem-source"))this.map.removeSource("terrain-dem-source");
       this.identity=identity;this.effective=false;
-      if(identity)this.map.addSource("terrain-dem-source",{type:"raster-dem",encoding:"mapbox",tiles:[state.terrainUrlTemplate],tileSize:512,minzoom:state.maxNativeZoom,maxzoom:state.maxNativeZoom});
+      if(identity)this.map.addSource("terrain-dem-source",{type:"raster-dem",encoding:"mapbox",tiles:[state.terrainUrlTemplate],tileSize:512,minzoom:0,maxzoom:state.maxNativeZoom});
     }
     this.setEditingLock(!!state.enabled);
     this.showSky(!!state.enabled);
     if(state.enabled&&identity) {
-      if(this.map.getZoom()<state.maxNativeZoom+1){this.fail(`当前缩放范围过大，请放大至Z${state.maxNativeZoom+1}或以上再启用3D地形。`);return;}
+      if(this.map.getZoom()<minimumTerrainZoom){this.fail(`当前缩放范围过大，请放大至Z${minimumTerrainZoom}或以上再启用3D地形。`);return;}
       if(changedIdentity||!wasEnabled||oldExaggeration!==state.exaggeration)this.map.setTerrain({source:"terrain-dem-source",exaggeration:state.exaggeration});
       if(!wasEnabled&&saved.pitch<state.defaultPitch) {
         this.programmatic();this.map.easeTo({...saved,pitch:state.defaultPitch,duration:350});

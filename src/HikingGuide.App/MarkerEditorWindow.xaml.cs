@@ -9,6 +9,7 @@ public sealed record MarkerEditResult(string? Name, string? Description, Waypoin
 public partial class MarkerEditorWindow : Window
 {
     private readonly HikingProject _project;
+    public bool RequireTrack { get; init { field=value; if(value)GuideCheck.IsEnabled=false; } }
     public MarkerEditResult? Result { get; private set; }
 
     public MarkerEditorWindow(MapMarkerBase marker, HikingProject project, bool? requestedGuide = null, Guid? requestedTrackId = null)
@@ -58,6 +59,7 @@ public partial class MarkerEditorWindow : Window
     {
         var guide = GuideCheck.IsChecked == true;
         var trackId = guide ? _project.MainGuideTrackId : TrackCombo.SelectedValue as Guid?;
+        if (RequireTrack && trackId is null) {MessageBox.Show(this,"请选择标注点所属的轨迹。"); return;}
         if (guide && trackId is null)
         {
             MessageBox.Show(this, "请先选择攻略轨迹。", "无法保存", MessageBoxButton.OK, MessageBoxImage.Warning);

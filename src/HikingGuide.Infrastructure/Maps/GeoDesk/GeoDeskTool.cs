@@ -75,9 +75,15 @@ public sealed class GeoDeskTool(string executable)
     {
         token.ThrowIfCancellationRequested();
         if (!IsAvailable) throw new FileNotFoundException("未找到随软件部署的 GeoDesk GOL 工具。", Executable);
+        // gol.exe writes human-readable console messages in the Windows ANSI code page.
+        // Its machine-readable query stream is UTF-8, independent of that code page.
+        var consoleEncoding = OperatingSystem.IsWindows()
+            ? CodePagesEncodingProvider.Instance.GetEncoding(0) ?? Encoding.UTF8
+            : Encoding.UTF8;
         var start = new ProcessStartInfo(Executable) { WorkingDirectory = directory, UseShellExecute = false,
             CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
-            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+            StandardOutputEncoding = onData is null ? consoleEncoding : Encoding.UTF8,
+            StandardErrorEncoding = consoleEncoding };
         start.Environment["TMP"] = directory;
         start.Environment["TEMP"] = directory;
         foreach (var arg in args) start.ArgumentList.Add(arg);

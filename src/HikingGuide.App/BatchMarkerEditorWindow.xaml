@@ -8,17 +8,18 @@
   </StackPanel>
   <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
    <TextBlock x:Name="SelectionLabel" FontWeight="Bold" Margin="0,0,0,10"/>
-   <TextBlock Text="仅应用勾选的修改项目，未勾选项保持原值。名称、描述勾选后留空表示清空。图片与人工内容保留，可一次撤销。设为攻略节点时会吸附到主攻略轨迹。" TextWrapping="Wrap" Margin="0,0,0,12"/>
-   <CheckBox x:Name="ApplyName" Content="修改名称"/><TextBox x:Name="NameBox" Margin="0,5,0,10" IsEnabled="{Binding IsChecked, ElementName=ApplyName}"/>
-   <CheckBox x:Name="ApplyDescription" Content="修改描述"/><TextBox x:Name="DescriptionBox" Height="75" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,5,0,10" IsEnabled="{Binding IsChecked, ElementName=ApplyDescription}"/>
-   <CheckBox x:Name="ApplyType" Content="修改标注类型"/>
-   <ComboBox x:Name="TypeCombo" DisplayMemberPath="Name" SelectedValuePath="Code" Margin="0,5,0,10" IsEnabled="{Binding IsChecked, ElementName=ApplyType}"/>
-   <TextBlock Text="自定义类型名称（仅选择自定义类型时使用）"/><TextBox x:Name="CustomTypeBox" Margin="0,5,0,0" IsEnabled="{Binding IsChecked, ElementName=ApplyType}"/>
-   <CheckBox x:Name="ApplyGuideState" Content="修改节点身份" Margin="0,14,0,5" Checked="GuideStateChanged" Unchecked="GuideStateChanged"/>
-   <CheckBox x:Name="GuideCheck" Content="设为攻略节点（不勾选则转为普通标注）" IsEnabled="{Binding IsChecked, ElementName=ApplyGuideState}" Checked="GuideStateChanged" Unchecked="GuideStateChanged"/>
-   <CheckBox x:Name="ApplyTrack" Content="修改普通标注所属轨迹" Margin="0,14,0,5"/>
+   <TextBlock Text="直接修改需要统一的字段，其余保留原值。内容不一致的文本框留空，输入后清空可批量清除。图片及人工内容保留，可一次撤销。" TextWrapping="Wrap" Margin="0,0,0,12"/>
+   <TextBlock Text="名称"/><TextBox x:Name="NameBox" Margin="0,5,0,10"/>
+   <TextBlock Text="描述"/><TextBox x:Name="DescriptionBox" Height="75" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,5,0,10"/>
+   <TextBlock Text="标注类型"/>
+   <ComboBox x:Name="TypeCombo" DisplayMemberPath="Name" SelectedValuePath="Code" Margin="0,5,0,10"/>
+   <TextBlock Text="自定义类型名称"/><TextBox x:Name="CustomTypeBox" Margin="0,5,0,0"/>
+   <TextBlock Text="节点身份" Margin="0,10,0,0"/>
+   <ComboBox x:Name="Identity" SelectedIndex="0" Margin="0,5,0,10">
+     <ComboBoxItem Content="保持原身份"/><ComboBoxItem Content="攻略节点"/><ComboBoxItem Content="普通标注"/>
+   </ComboBox>
    <TextBlock Text="普通标注所属轨迹"/>
-   <ComboBox x:Name="TrackCombo" DisplayMemberPath="Name" SelectedValuePath="Id" Margin="0,5,0,5" IsEnabled="{Binding IsChecked, ElementName=ApplyTrack}"/>
+   <ComboBox x:Name="TrackCombo" DisplayMemberPath="Name" SelectedValuePath="Id" Margin="0,5,0,5"/>
    <TextBlock Text="所属轨迹只应用于修改后仍为普通标注的点，不移动坐标。攻略节点始终归属主攻略轨迹。" TextWrapping="Wrap" Foreground="#666666"/>
   </StackPanel></ScrollViewer>
  </DockPanel>

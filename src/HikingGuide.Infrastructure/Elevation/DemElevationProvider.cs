@@ -64,12 +64,42 @@ public sealed class DemElevationProvider : IElevationProvider, IDisposable
 
     public ValueTask<double?> SampleAsync(Guid demDatabaseId, GeoCoordinate coordinate,
         CancellationToken cancellationToken = default) =>
-        new(SampleDetailed(demDatabaseId, coordinate, cancellationToken).ElevationMeters);
+        _catalog.Online!=null && (OnlineDem.Remote(demDatabaseId)||demDatabaseId==OnlineDem.Auto||_catalog.Online.Policy.Fallback)
+        ? new(Task.Run(()=>SampleDetailed(demDatabaseId,coordinate,cancellationToken).ElevationMeters,cancellationToken))
+        : new(SampleDetailed(demDatabaseId, coordinate, cancellationToken).ElevationMeters);
 
     public DemSample SampleDetailed(Guid databaseId, GeoCoordinate coordinate,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,int? rasterZoom=null)
     {
         coordinate.Validate();
+        if(_catalog.Online is not {} o)return Local(databaseId,coordinate,cancellationToken);
+        var p=o.Policy;
+        var auto=databaseId==OnlineDem.Auto;
+        string? error=null;
+        DemSample? Try(Guid id){
+            cancellationToken.ThrowIfCancellationRequested();
+            if(!OnlineDem.Remote(id))return p.Mode==3?null:Local(id,coordinate,cancellationToken);
+            if(!o.Enabled(id))return null;
+            try{
+                var z=o.Level(id,rasterZoom);
+                var grid=new OnlineDem.Grid(o,id,z,cancellationToken);
+                var h=grid.At(coordinate);
+                return h==null?null:new(DemSampleStatus.Valid,h,id,$"{OnlineDem.Name(id)} Z{z}",p.Nearest?"Nearest":"Bilinear",grid.Downloaded?"在线":"缓存");
+            }catch(Exception e)when(!cancellationToken.IsCancellationRequested){error=e.Message;return null;}
+        }
+        if(!auto){
+            var result=Try(databaseId);
+            if(result?.ElevationMeters!=null||!p.Fallback)return result??new(DemSampleStatus.NoData,null,databaseId,null,QualityFlag:error);
+        }
+        var locals=_catalog.Databases.Select(x=>x.Id);
+        foreach(var id in (p.Mode is 0 or 2?locals.Concat(o.Order):o.Order.Concat(locals))){
+            if(databaseId==id)continue;
+            if(Try(id) is {ElevationMeters:not null} valid)return auto?valid:valid with{QualityFlag="回退至 "+_catalog.Get(id).Name};
+        }
+        return new(DemSampleStatus.NoCoverage,null,databaseId,null,QualityFlag:error);
+    }
+
+    private DemSample Local(Guid databaseId,GeoCoordinate coordinate,CancellationToken cancellationToken){
         var database = _catalog.Get(databaseId);
         if (!Directory.Exists(database.RootPath))
             return new(DemSampleStatus.DatabaseDisconnected, null, databaseId, null);
@@ -107,6 +137,78 @@ public sealed class DemElevationProvider : IElevationProvider, IDisposable
     }
 
     /// <summary>只供地图的密集行采样。原始双线性权重、NoData、单位及重叠优先级保持；每行检查连接与文件。</summary>
+    // A continuous analysis must not accumulate gains across unrelated datums.
+    public IElevationProvider ForSeries(Guid id,IEnumerable<GeoCoordinate> points,CancellationToken ct){
+        if(_catalog.Online is not {} o)return this;
+        if(id==OnlineDem.Auto||o.Policy.Fallback){
+            var sites=points.ToArray();
+            if(sites.Length==0)return this;
+            var checks=new[]{sites[0],sites[sites.Length/2],sites[^1]};
+            var local=_catalog.Databases.Select(d=>d.Id).Where(i=>o.Policy.Mode!=3);
+            var remote=o.Order.Where(o.Enabled);
+            var candidates=(o.Policy.Mode is 0 or 2?local.Concat(remote):remote.Concat(local)).ToList();
+            if(candidates.Remove(id))candidates.Insert(0,id);
+            foreach(var candidate in candidates){
+                var trial=new Series(this,o,candidate,ct);
+                if(checks.All(p=>trial.Height(p,ct)!=null)&&sites.All(p=>trial.Height(p,ct)!=null))return trial;
+            }
+            id=SampleDetailed(id,sites[0],ct).DemDatabaseId;
+        }
+        return new Series(this,o,id,ct);
+    }
+    sealed class Series(DemElevationProvider owner,OnlineDem online,Guid source,CancellationToken lifetime):IElevationProvider{
+        readonly OnlineDem.Grid? grid=OnlineDem.Remote(source)?new(online,source,online.Level(source),lifetime):null;
+        public double? Height(GeoCoordinate p,CancellationToken ct){
+            ct.ThrowIfCancellationRequested();
+            if(source==OnlineDem.Auto)return null;
+            if(grid==null)return online.Policy.Mode==3?null:owner.Local(source,p,ct).ElevationMeters;
+            if(!online.Enabled(source))return null;
+            try{return grid.At(p);}catch(Exception)when(!ct.IsCancellationRequested){return null;}
+        }
+        public ValueTask<double?> SampleAsync(Guid id,GeoCoordinate point,CancellationToken cancellationToken=default)=>new(Height(point,cancellationToken));
+    }
+    // Pin the source and level for the whole output tile including its halo.
+    public Func<GeoCoordinate[],DemSample[]> Raster(Guid id,int z,int x,int y,CancellationToken ct){
+        if(_catalog.Online is {} o){
+
+            if(id==OnlineDem.Auto||o.Policy.Fallback){
+                var local=_catalog.Databases.Select(d=>d.Id).Where(i=>o.Policy.Mode!=3);
+                var remote=o.Order.Where(o.Enabled);
+                var candidates=(o.Policy.Mode is 0 or 2?local.Concat(remote):remote.Concat(local)).ToList();
+                if(candidates.Remove(id))candidates.Insert(0,id);
+                Guid? partial=null;
+                bool Covers(Guid candidate){
+                    var grid=OnlineDem.Remote(candidate)?new OnlineDem.Grid(o,candidate,o.Level(candidate,z),ct):null;
+                    try{
+                        foreach(var u in new[]{.5,-.01,1.01})foreach(var v in new[]{.5,-.01,1.01}){
+                            var lon=(x+u)/(1<<z)*360-180;
+                            var lat=Math.Atan(Math.Sinh(Math.PI*(1-2*(y+v)/(1<<z))))*180/Math.PI;
+                            if(Math.Abs(lat)>85.0511287798066)continue;
+                            var point=new GeoCoordinate(lat,(lon+540)%360-180);
+                            if((grid==null?Local(candidate,point,ct).ElevationMeters:grid.At(point))==null)return false;
+                            if(grid==null)partial??=candidate;
+                        }
+                        return true;
+                    }catch(Exception)when(!ct.IsCancellationRequested){return false;}
+                }
+                id=candidates.Where(Covers).Cast<Guid?>().FirstOrDefault()??partial??throw new TerrainUnavailableException("区域无有效高程");
+            }
+            if(OnlineDem.Remote(id)){
+                if(!o.Enabled(id))throw new TerrainUnavailableException("已停用");
+                var grid=new OnlineDem.Grid(o,id,o.Level(id,z),ct);
+                return points=>{
+                    var row=new DemSample[points.Length];
+                    for(int i=0;i<points.Length;i++){
+                        var h=Math.Abs(points[i].Latitude)>85.0511287798066?null:grid.At(points[i]);
+                        row[i]=new(h==null?DemSampleStatus.NoData:DemSampleStatus.Valid,h,id,null);
+                    }
+                    return row;
+                };
+            }
+        }
+        return points=>SampleDenseRow(id,points,ct);
+    }
+
     public DemSample[] SampleDenseRow(Guid databaseId,IReadOnlyList<GeoCoordinate> coordinates,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();

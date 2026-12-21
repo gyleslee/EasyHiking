@@ -30,7 +30,7 @@ public partial class App
             var tabs = T10ManualField<TabControl>(manager, "LibraryTabs");
             var tabNames = tabs.Items.OfType<TabItem>().Select(item => item.Header?.ToString()).ToArray();
             checks["保留四个现有面板并增加 PBF"] = tabNames.SequenceEqual(
-                ["在线图源库", "等高线生成器", "OSM路网", "下载离线地图", "PBF矢量地图", "MAP矢量地图", "离线地图", "主题管理"]);
+                ["在线图源库", "等高线生成器", "OSM路网", "下载离线地图", "PBF矢量地图", "MAP矢量地图", "离线地图", "主题管理", "气象图层"]);
             tabs.SelectedIndex = 4;
             await T10ManualLayoutAsync(manager);
             var panel = T10ManualField<PbfMapPanel>(manager, "PbfPanel");

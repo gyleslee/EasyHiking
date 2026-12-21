@@ -234,9 +234,14 @@ export function addThemeLayers(map, slot, source, theme, value) {
     const paintKeys = opacityKeys[layer.type];
     const paint = {...layer.paint};
     for (const key of paintKeys) paint[key] = (typeof paint[key] === "number" ? paint[key] : 1) * opacity;
+    // Worker layout uses tile zoom, which can be capped below camera zoom.
+    // Preloaded adjacent line styles must switch together in screen space.
+    const line = layer.type === "line";
+    if (line) paint["line-opacity"] = ["step", ["zoom"], 0, layer.minZoom,
+      paint["line-opacity"], layer.maxZoom, 0];
     add({id,source,type:layer.type,"source-layer":layer.sourceLayer,
       metadata:{"easyhiking:rule":layer.ruleId, "easyhiking:phase":layer.phase},
-      minzoom:layer.minZoom,maxzoom:layer.maxZoom,filter:layer.filter,
+      minzoom:line ? 0 : layer.minZoom,maxzoom:line ? 24 : layer.maxZoom,filter:layer.filter,
       layout:{...layer.layout,visibility:visible},paint},layer.phase,paintKeys,layer.ruleId);
     const current = slot.vectorLayers.at(-1);
     if (current?.id === id) {

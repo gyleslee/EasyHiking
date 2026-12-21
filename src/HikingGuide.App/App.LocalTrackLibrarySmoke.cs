@@ -42,6 +42,15 @@ public partial class App
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var progress = new Progress<string>();
             var fresh = await Task.Run(() => index.ScanAsync([source], progress, default));
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_LIBRARY_KMZ_TEST") == "1")
+            {
+                using var logo = GetResourceStream(new Uri("pack://application:,,,/Assets/AppLogo.png"))!.Stream;
+                var imagePath=Path.Combine(report,"marker.png");
+                await using (var dest=File.Create(imagePath)) await logo.CopyToAsync(dest);
+                await LocalTrackPhotos.BindDownloadAsync("https://track-photo-test.example/marker.png",imagePath,default);
+                await panel.CheckKmzReplacementAsync(source,fresh,report,checks);
+                return checks.Values.OfType<bool>().All(value=>value);
+            }
             if (Environment.GetEnvironmentVariable("HIKINGGUIDE_LIBRARY_REAL_PHOTO_TEST") == "1")
             {
                 await VerifyLibraryNetworkPhotosAsync(window, main, panel, source, fresh, report, checks);

@@ -591,7 +591,7 @@ public sealed partial class TrackEditService
         Timestamp = point.Timestamp, DistanceFromStart = point.DistanceFromStart,
         IsInsertedByEditor = point.IsInsertedByEditor,
         IsCoordinateEdited = point.IsCoordinateEdited,
-        OriginalAttributes = new Dictionary<string, string?>(point.OriginalAttributes)
+        OriginalAttributes = point.HasOriginalAttributes ? new Dictionary<string, string?>(point.OriginalAttributes) : null
     };
 
     private static TrackPoint NewPoint(GeoCoordinate coordinate) => new()

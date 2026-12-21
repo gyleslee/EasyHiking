@@ -42,10 +42,11 @@ public sealed class DemTerrainTiles : IDisposable
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,Lazy<Task<RenderResult>>> _artifacts=new();
     private sealed record Viewport(double West,double South,double East,double North);
     private Viewport? _viewport;
+    public static double[]? CurrentBounds{get;private set;}
     public void SetViewport(double west,double south,double east,double north)
     {
         if(new[]{west,south,east,north}.All(double.IsFinite)&&south<north)
-            _viewport=new(west,south,east,north);
+            {_viewport=new(west,south,east,north);CurrentBounds=[west,south,east,north];}
     }
     private void EnsureInView(int z,int x,int y,CancellationToken token)
     {
@@ -71,7 +72,7 @@ public sealed class DemTerrainTiles : IDisposable
         lock(_stateGate)
         {
         settings = settings is {IsValid:true} ? settings : new();
-        var database = settings.DemDatabaseId is {} id ? _catalog.Databases.FirstOrDefault(d=>d.Id==id) : null;
+        var database = settings.DemDatabaseId is {} id ? _catalog.Sources.FirstOrDefault(d=>d.Id==id) : null;
         var gridIdentity=$"{settings.DemDatabaseId}/{database?.Fingerprint}";
         if (gridIdentity != _gridIdentity && database is not null)
         {
@@ -114,7 +115,7 @@ public sealed class DemTerrainTiles : IDisposable
         }
         if(p[1] is not ("contours" or "hillshade" or "labels") ||
             !int.TryParse(p[2],out var z)||!int.TryParse(p[3],out var x)||!int.TryParse(p[4].Replace(".png","",StringComparison.Ordinal).Replace(".json","",StringComparison.Ordinal),out var y)||
-            z is <13 or >22 || x<0||y<0||x>=(1<<z)||y>=(1<<z))throw new InvalidDataException("地形瓦片请求无效或已失效。");
+            z is <11 or >22 || x<0||y<0||x>=(1<<z)||y>=(1<<z))throw new InvalidDataException("地形瓦片请求无效或已失效。");
         var contour=p[1]!="hillshade";var labels=p[1]=="labels";
         if(s.DemDatabaseId is not {} dem || !(contour?s.ContoursVisible:s.HillshadeVisible)) throw new OperationCanceledException();
         var cacheId=contour?ContourCacheId:HillshadeCacheId;var capacity=(long)(contour?s.ContourCacheMb:s.HillshadeCacheMb)*1024*1024;
@@ -167,13 +168,13 @@ public sealed class DemTerrainTiles : IDisposable
         const int halo = HillshadeOverlay.ElevationHalo;
         var grid=new double?[n+1+2*halo,n+1+2*halo];
         var longitudes=Enumerable.Range(-halo,n+1+2*halo).Select(gx=>{var lon=TerrainTileMath.Coordinate(z,x,y,gx,0).Longitude;return ((lon+180)%360+360)%360-180;}).ToArray();
-        var coordinates=new GeoCoordinate[longitudes.Length];
+        var read=_provider.Raster(dem,z,x,y,token);var coordinates=new GeoCoordinate[longitudes.Length];
         for(var gy=-halo;gy<=n+halo;gy++)
         {
             EnsureInView(z,x,y,token);
             var latitude=TerrainTileMath.Coordinate(z,x,y,0,gy).Latitude;
             for(var i=0;i<coordinates.Length;i++)coordinates[i]=new(latitude,longitudes[i]);
-            var samples=_provider.SampleDenseRow(dem,coordinates,token);
+            var samples=read(coordinates);
             for(var i=0;i<samples.Length;i++)
             {
                 var sample=samples[i];

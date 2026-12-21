@@ -70,6 +70,35 @@ public partial class App
         { var p = projects.CreateNew(name); p.Description = "人工攻略说明必须保留"; p.MarkDirty(); main.RefreshWorkspaceForAutomation(); return p; }
         try
         {
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_CLOSE_MEMORY_TEST") == "1")
+            {
+                var samples = new List<object>();
+                void Sample(string stage)
+                {
+                    using var proc = Process.GetCurrentProcess();
+                    var info = GC.GetGCMemoryInfo();
+                    samples.Add(new { stage, projects = projects.OpenProjects.Count, ws = proc.WorkingSet64 >> 20,
+                        committed = info.TotalCommittedBytes >> 20, fragmented = info.FragmentedBytes >> 20 });
+                }
+                foreach (var path in Directory.GetFiles(folder, "*.hikeproj").OrderByDescending(p => new FileInfo(p).Length))
+                {
+                    await main.OpenForAutomationAsync(path);
+                    await main.WaitForMapRefreshForAutomationAsync();
+                    Sample("open");
+                }
+                var countBefore = projects.OpenProjects.Count;
+                for (int i = 1; i < countBefore; i++)
+                {
+                    await main.CloseForAutomationAsync();
+                    await main.WaitForMapRefreshForAutomationAsync();
+                    Sample("close");
+                }
+                await Task.Delay(8000);
+                Sample("idle");
+                dialogs.Choices.Enqueue(UnsavedChangesChoice.Discard);
+                await File.WriteAllTextAsync(output,JsonSerializer.Serialize(samples));
+                return countBefore >= 3 && projects.OpenProjects.Count == 1;
+            }
             var p = Dirty("取消关闭测试");
             main.QueueGuideAutoSave(p); autoSave.Delay = TimeSpan.FromSeconds(3);
             // 真实经过攻略防抖，模拟已开始的慢归档；关闭提示不能等待这3秒。

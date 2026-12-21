@@ -148,7 +148,7 @@ public partial class App
             { var p = await Script($"window.hikingGuideT10Test.location('{id:D}')"); var x = p.GetProperty("x").GetDouble(); var y = p.GetProperty("y").GetDouble() + offset; await Input("mouseMoved", x, y, modifiers: modifiers); await Input("mousePressed", x, y, right ? "right" : "left", right ? 2 : 1, modifiers); await Input("mouseReleased", x, y, right ? "right" : "left", modifiers: modifiers); await Task.Delay(500); }
             string Camera(JsonElement s) => s.GetProperty("camera").GetRawText();
             await Wait(s => s.GetProperty("trackIds").GetArrayLength() == 2, "两条轨迹未显示");
-            checks["版本与窗口标题一致"] = SoftwareIdentity.DisplayVersion == "V2.0.0" && window.Title.Contains(SoftwareIdentity.DisplayVersion);
+            checks["版本与窗口标题一致"] = SoftwareIdentity.DisplayVersion == "V2.1.0" && window.Title.Contains(SoftwareIdentity.DisplayVersion);
             var mapMenu=FavoritesPanel.Descendants<Menu>(window).Single().Items.OfType<MenuItem>().Single(item=>item.Header?.ToString()=="地图");
             checks["地图菜单使用地图管理名称"]=mapMenu.Items.OfType<MenuItem>().Any(item=>item.Header?.ToString()=="地图管理")&&!mapMenu.Items.OfType<MenuItem>().Any(item=>item.Header?.ToString()=="图源管理");
             if (manual)
@@ -295,8 +295,8 @@ public partial class App
                 {
                     var dialog = Windows.OfType<BatchMarkerEditorWindow>().LastOrDefault();
                     if (dialog is null) { if (++batchAttempts > 100) { batchTimer.Stop(); completedBatch.TrySetException(new TimeoutException("批量编辑窗口未打开")); } return; }
-                    batchTimer.Stop(); dialog.ApplyDescription.IsChecked = true; dialog.DescriptionBox.Text = "原生批量编辑验收描述";
-                    checks["批量窗口初始不勾选名称与类型"] = dialog.ApplyName.IsChecked != true && dialog.ApplyType.IsChecked != true;
+                    batchTimer.Stop(); dialog.DescriptionBox.Text = "原生批量编辑验收描述";
+                    checks["批量窗口可直接编辑名称与类型"] = dialog.NameBox.IsEnabled && dialog.TypeCombo.IsEnabled;
                     dialog.ConfirmButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); completedBatch.TrySetResult();
                 };
                 batchTimer.Start(); main.BatchEditMarkersCommand.Execute(null); await completedBatch.Task;
@@ -322,10 +322,10 @@ public partial class App
                     if(main.IsBusy) throw new TimeoutException("批量身份修改提交超时");
                 }
                 var selectedIds=batchMarkers.Select(m=>m.Id).ToHashSet();
-                await SubmitBatch(dialog => { dialog.ApplyGuideState.IsChecked=true; dialog.GuideCheck.IsChecked=true; });
+                await SubmitBatch(dialog => { dialog.Identity.SelectedIndex=1; });
                 checks["批量设为攻略节点窗口提交及主轨迹归属"] = selectedIds.All(id=>project.GuideNodes.Any(n=>n.Id==id && n.TrackId==a.Id)) && !project.Waypoints.Any(w=>selectedIds.Contains(w.Id));
                 main.UndoCommand.Execute(null); await main.WaitForMapRefreshForAutomationAsync();
-                await SubmitBatch(dialog => { dialog.ApplyGuideState.IsChecked=true; dialog.GuideCheck.IsChecked=false; dialog.ApplyTrack.IsChecked=true; dialog.TrackCombo.SelectedValue=b.Id; });
+                await SubmitBatch(dialog => { dialog.Identity.SelectedIndex=2; dialog.TrackCombo.SelectedValue=b.Id; });
                 checks["批量转普通标注并指定所属轨迹窗口提交"] = selectedIds.All(id=>project.Waypoints.Any(w=>w.Id==id && w.AssociatedTrackId==b.Id)) && !project.GuideNodes.Any(n=>selectedIds.Contains(n.Id));
                 main.UndoCommand.Execute(null); await main.WaitForMapRefreshForAutomationAsync();
                 checks["批量身份与归属一次撤销恢复混合原对象"] = batchMarkers.All(m=>m is Waypoint w ? project.Waypoints.Contains(w) : project.GuideNodes.Contains((GuideNode)m)) && beforeNames.SequenceEqual(batchMarkers.Select(m=>m.Name));

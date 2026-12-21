@@ -113,7 +113,7 @@ public sealed class P10GuideExportAndCalculationTests : IDisposable
         var arrival = snapshot.Columns.ToList().FindIndex(c => c.Key.StartsWith("Arrival:")) + 1;
         var cell = sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == ExcelGuideExporter.ColumnName(arrival) + "6");
         Assert.Null(cell.Attribute("t")); Assert.Equal(0.5 / 24, double.Parse(cell.Element(Ns + "v")!.Value, System.Globalization.CultureInfo.InvariantCulture), 12);
-        var planCell = sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == "D7"); Assert.Contains("D1距离", Text(planCell)); Assert.DoesNotContain("终点", Text(planCell)); Assert.DoesNotContain("起点", Text(planCell));
+        var planCell = sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == "D5"); Assert.Contains("D1距离", Text(planCell)); Assert.DoesNotContain("终点", Text(planCell)); Assert.DoesNotContain("起点", Text(planCell));
         Assert.Empty(sheet.Descendants(Ns + "f")); Assert.Single(Xml(archive, "xl/workbook.xml").Descendants(Ns + "sheet"));
     }
     [Theory] [InlineData(2)] [InlineData(51)] [InlineData(65)]
@@ -183,7 +183,11 @@ public sealed class P10GuideExportAndCalculationTests : IDisposable
             var expected = GuideDisplayFormats.Decimals(column.Key);
             Assert.True(expected == 0 ? fmt == 1 : expected == 2 ? fmt == 2 : styles.Descendants(Ns + "numFmt").Any(f => (int)f.Attribute("numFmtId")! == fmt && (string?)f.Attribute("formatCode") == "0.0"));
         }
-        var planCell = sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == "D6");
+        Assert.Contains(sheet.Descendants(Ns + "mergeCell"), m => (string?)m.Attribute("ref") == "D5:D6");
+        Assert.Empty(Text(sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == "D6")));
+        Assert.StartsWith("D2", Text(sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == "D7")));
+        var planCell = sheet.Descendants(Ns + "c").Single(c => (string?)c.Attribute("r") == "D5");
+        Assert.Equal("center", (string?)xfs[(int)planCell.Attribute("s")!].Element(Ns + "alignment")?.Attribute("vertical"));
         Assert.Equal("left", (string?)xfs[(int)planCell.Attribute("s")!].Element(Ns + "alignment")?.Attribute("horizontal"));
         Assert.Contains("距离0.1KM", Text(planCell)); Assert.Contains("总用时1.3h", Text(planCell)); Assert.DoesNotContain("起点", Text(planCell));
         var notesStart = 5 + nodes.Count + 1;
@@ -234,7 +238,8 @@ public sealed class P10GuideExportAndCalculationTests : IDisposable
         foreach (var name in new[] { "fonts", "fills", "borders", "cellStyleXfs" }) Assert.True(XNode.DeepEquals(before.Element(Ns + name), after.Element(Ns + name)));
         var oldXfs = before.Element(Ns + "cellXfs")!.Elements().ToArray(); var newXfs = after.Element(Ns + "cellXfs")!.Elements().ToArray();
         for (var i = 0; i < oldXfs.Length; i++) Assert.True(XNode.DeepEquals(oldXfs[i], newXfs[i]));
-        Assert.Equal((string?)Sheet(original).Descendants(Ns + "row").Single(r => (int)r.Attribute("r")! == 6).Attribute("ht"), (string?)Sheet(exported).Descendants(Ns + "row").Single(r => (int)r.Attribute("r")! == 6).Attribute("ht"));
+        static double Height(ZipArchive file) => (double)Sheet(file).Descendants(Ns + "row").Single(r => (int)r.Attribute("r")! == 6).Attribute("ht")!;
+        Assert.InRange(Height(exported), Height(original), 409d);
     }
     [Theory] [InlineData(double.NaN)] [InlineData(91)]
     public void InvalidTrackCoordinatesBlockExport(double latitude)

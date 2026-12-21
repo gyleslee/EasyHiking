@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Terrain3DController} from '../../src/HikingGuide.App/Map/Web/terrain3d.js';
+import {Terrain3DController,settleTerrainZoom} from '../../src/HikingGuide.App/Map/Web/terrain3d.js';
 
 function fixture(){
  const calls=[],events=[],map={
@@ -36,4 +36,23 @@ test('地形加载慢时仍保留3D，移动过程中不误触发',()=>{
 
 test('中心地形可用后远处瓦片未就绪不会继续锁住派生路网',async()=>{
  const {c,events}=fixture();try{c.scheduleWork();await new Promise(r=>setTimeout(r,100));assert.ok(events.some(e=>e.type==='TerrainWorkState'&&e.ready));}finally{clearInterval(c.healthTimer);clearTimeout(c.workTimer);}
+});
+test('Z11可启用3D，低于Z11拒绝启用，与原生上限无关',()=>{
+ for(const zoom of [10.99,11,11.5,14]){
+  const {c,map,calls}=fixture();
+  try{
+   c.state={enabled:false,terrainRevision:7};c.effective=false;
+   Object.assign(map,{getZoom:()=>zoom,removeSource(){},addSource(id,s){assert.ok(s.minzoom<=11);assert.equal(s.maxzoom,16);}});
+   c.update({enabled:true,terrainRevision:8,maxNativeZoom:16,terrainUrlTemplate:'tiles/{z}/{x}/{y}',defaultPitch:45,exaggeration:1});
+   assert.equal(calls.some(([k,v])=>k==='terrain' && v?.source==='terrain-dem-source'),zoom>=11);
+  }finally{clearInterval(c.healthTimer);clearTimeout(c.workTimer);}
+ }
+});
+
+test('整数层级边界浮点误差不会退出3D或提前降低道路细节',()=>{
+ for(const z of [10.999999,10.996,13.9999,14.999999,10.99,11,15.25]){
+  let actual=z;
+  settleTerrainZoom({getZoom:()=>actual,jumpTo:({zoom})=>actual=zoom});
+  assert.equal(Math.floor(actual),Math.floor(Number(z.toFixed(2))));
+ }
 });

@@ -133,7 +133,7 @@ internal static class LocalTrackOperations
     internal static async Task PromptImageExportAsync(IEnumerable<(string Name, TrackImportResult Result)> sources,
         Func<(string Name, TrackImportResult Result), string?>? defaultDirectory = null,
         string? automationDirectory = null, Func<Window, Task>? capture = null,
-        CancellationToken token = default, bool automationReplace = false)
+        CancellationToken token = default, bool automationReplace = false, Action<string>? onReplaced = null)
     {
         var owner = System.Windows.Application.Current.MainWindow;
         var list = sources.ToArray();
@@ -169,10 +169,18 @@ internal static class LocalTrackOperations
             MessageBox.Show(owner, "同时复制轨迹所在目录下引用的本地图片？", "本地图片", MessageBoxButton.YesNo,
                 MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes);
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var status = new TextBlock { Text = "正在处理标注图片…", Margin = new Thickness(12) };
+        var status = new TextBlock { Width = 420, TextWrapping = TextWrapping.Wrap, Text = "正在处理标注图片…", Margin = new Thickness(12) };
         var stop = new Button { Content = "取消", Margin = new Thickness(12), HorizontalAlignment = HorizontalAlignment.Right };
         var content = new StackPanel();
-        content.Children.Add(status); content.Children.Add(stop);
+        var bar = new ProgressBar { Height = 7, Margin = new Thickness(12,0,12,0) };
+        content.Children.Add(status); content.Children.Add(bar); content.Children.Add(stop);
+        int trackNumber = 0;
+        void Report(string name, int count, int total)
+        {
+            status.Text = $"轨迹 {trackNumber}/{list.Length}  {name}\n图片处理进度  {count}/{total} 张";
+            bar.Maximum = Math.Max(1,total);
+            bar.Value = count;
+        }
         var window = new Window { Owner = owner, Title = "下载标注图片", Content = content, SizeToContent = SizeToContent.WidthAndHeight,
             MinWidth = 300, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         stop.Click += (_, _) => cancel.Cancel();
@@ -190,6 +198,7 @@ internal static class LocalTrackOperations
             var media = new ProjectMediaContentService();
             foreach (var (name, result) in list)
             {
+                trackNumber++;
                 cancel.Token.ThrowIfCancellationRequested();
                 if (replace)
                 {
@@ -200,16 +209,21 @@ internal static class LocalTrackOperations
                         var modified = source.LastWriteTimeUtc;
                         var downloaded = new Dictionary<string, string>(StringComparer.Ordinal);
                         var embedded = result.MediaAttachments.Select(item => (item.OwnerId, item.SourceReference)).ToHashSet();
-                        foreach (var url in result.ExternalMediaReferences
-                            .Where(item => !embedded.Contains((item.OwnerId, item.Url))).Select(item => item.Url).Distinct())
+                        var urls = result.ExternalMediaReferences
+                            .Where(item => !embedded.Contains((item.OwnerId, item.Url))).Select(item => item.Url).Distinct().ToArray();
+                        Report(name,0,urls.Length);
+                        foreach (var url in urls)
                         {
                             cancel.Token.ThrowIfCancellationRequested();
-                            status.Text = $"正在下载并嵌入：{name}（已完成 {replaced}/{list.Length} 个）";
+                            Report(name,downloaded.Count,urls.Length);
                             downloaded[url] = LocalTrackPhotos.ResolveDownload(url) ??
                                 (await downloader.DownloadAsync(url, cancellationToken: cancel.Token)).CachePath;
                         }
+                        Report(name,downloaded.Count,urls.Length);
+                        status.Text += "  正在写入 KMZ…";
                         await LocalTrackPhotos.ReplaceWithKmzAsync(result, length, modified, cancel.Token, downloaded);
                         replaced++;
+                        onReplaced?.Invoke(source.FullName);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     { failures.Add($"{name}：{error.Message}"); }
@@ -223,10 +237,12 @@ internal static class LocalTrackOperations
                     .Concat(includeLocal ? result.LocalImageReferences.Select(item => (item.RelativePath, Blob: (Core.Models.MediaBlob?)null, Local: true)) : [])
                     .Take(1000).ToArray();
                 var number = 0;
+                var processed = 0;
+                Report(name,0,items.Length);
                 foreach (var (url, blob, local) in items)
                 {
                     cancel.Token.ThrowIfCancellationRequested();
-                    status.Text = $"已保存 {successes} 张，失败 {failures.Count} 张";
+                    
                     try
                     {
                         byte[] bytes;
@@ -289,7 +305,8 @@ internal static class LocalTrackOperations
                         successes++;
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
-                    { failures.Add($"{name} 图片 {number + 1}：{error.Message}"); }
+                    { failures.Add($"{name} 图片 {processed + 1}：{error.Message}"); }
+                    finally { if (!cancel.IsCancellationRequested) Report(name,++processed,items.Length); }
                 }
             }
         }

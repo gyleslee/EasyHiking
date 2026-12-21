@@ -17,7 +17,7 @@ public static class TerrainTileMath
         majorEnabled&&IsMajorContour(elevation,intervalMeters)?MajorContourStrokeWidth:NormalContourStrokeWidth;
     public const double LightAzimuth = 315;
     public const double LightAltitude = 45;
-    public static int ContourInterval(int zoom) => zoom < 13 ? 0 : zoom < 15 ? 100 : 10;
+    public static int ContourInterval(int zoom) => zoom < 11 ? 0 : zoom < 13 ? 100 : zoom < 14 ? 50 : 10;
 
     public static (double Latitude, double Longitude) Coordinate(int zoom, int tileX, int tileY, double gx, double gy)
     {

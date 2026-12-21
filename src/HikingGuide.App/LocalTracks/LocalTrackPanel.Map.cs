@@ -13,6 +13,8 @@ namespace HikingGuide.App.LocalTracks;
 
 internal sealed partial class LocalTrackPanel
 {
+    private readonly HashSet<string> _remembered = new(LocalTrackIndex.Paths);
+    private readonly HashSet<string> _reportedMissing = new(LocalTrackIndex.Paths);
     private readonly Dictionary<string, TrackIndexRow> _visibleTracks = new(LocalTrackIndex.Paths);
     private readonly Dictionary<string, (long Bytes, long Stamp, TrackImportResult Track)> _previewCache = new(LocalTrackIndex.Paths);
     private TrackIndexRow[] _transientTracks = [];
@@ -82,6 +84,7 @@ internal sealed partial class LocalTrackPanel
         var changed = false;
         foreach (var row in rows)
         {
+            changed |= shown ? _remembered.Add(row.Path) : _remembered.Remove(row.Path);
             if (shown) changed |= _visibleTracks.TryAdd(row.Path, row);
             else changed |= _visibleTracks.Remove(row.Path);
             row.ShownOnMap = _visibleTracks.ContainsKey(row.Path);
@@ -96,32 +99,92 @@ internal sealed partial class LocalTrackPanel
             }
             if (_pickedPath is { } selected && paths.Contains(selected)) _pickedPath = null;
         }
+        if (changed) SaveState();
         if (shown && rows.Length > 0) await _main.Map.PrioritizeTrackLayerAsync("local");
         if (changed || fit) await RefreshMapTracksAsync(fit ? rows.Select(row => row.Path).ToArray() : []);
     }
 
     private async Task RefreshMountedTrackRowsAsync()
     {
-        if (_visibleTracks.Count == 0 && _transientTracks.Length == 0) return;
+        if (_remembered.Count == 0 && _visibleTracks.Count == 0 && _transientTracks.Length == 0) return;
+        _remembered.RemoveWhere(path => !_state.Roots.Any(root => LocalTrackIndex.Contains(root, path)));
         var old = _visibleTracks.Values.ToDictionary(row => row.Path, LocalTrackIndex.Paths);
         var oldPreview = _transientTracks.Select(row => (row.Path, row.Bytes, row.Stamp)).ToHashSet();
         var transient = _transientTracks.Select(row => row.Path).ToHashSet(LocalTrackIndex.Paths);
         _visibleTracks.Clear();
         foreach (var row in _snapshot.Files)
         {
-            if (old.ContainsKey(row.Path)) { row.ShownOnMap = true; _visibleTracks.Add(row.Path, row); }
+            row.ShownOnMap = _remembered.Contains(row.Path) && row.Error is null;
+            if (row.ShownOnMap) _visibleTracks[row.Path] = row;
         }
         _transientTracks = _snapshot.Files.Where(row => transient.Contains(row.Path)).ToArray();
         if (!old.Values.Select(row => (row.Path, row.Bytes, row.Stamp)).ToHashSet()
             .SetEquals(_visibleTracks.Values.Select(row => (row.Path, row.Bytes, row.Stamp))) ||
             !oldPreview.SetEquals(_transientTracks.Select(row => (row.Path, row.Bytes, row.Stamp))))
             await RefreshMapTracksAsync([]);
+        if (_disposed) return;
+        _reportedMissing.IntersectWith(_remembered);
+        _reportedMissing.ExceptWith(_visibleTracks.Keys);
+        var missing = _remembered.Where(path => !_visibleTracks.ContainsKey(path) && _reportedMissing.Add(path)).ToList();
+        if (missing.Count > 0)
+            ShowBatch($"有 {missing.Count} 条已勾选轨迹在原位置找不到或无法读取。恢复文件后可重新扫描。", missing);
+    }
+
+    internal MainWindow? Host { get; init; }
+
+    private void ShowTrackInfo(TrackIndexRow? row, int count = 1)
+    {
+        if (row is null) { _main.SetLocalTrackProperties(null); return; }
+        var stats = row.Stats;
+        static string Measure(double? value, string unit) => value.HasValue ? $"{value:0.##} {unit}" : "—";
+        _main.SetLocalTrackProperties([
+            new("轨迹名称", row.Name),
+            new("来源", count > 1 ? $"轨迹管理（选中 {count} 条，显示当前条）" : "轨迹管理"),
+            new("记录日期", stats?.Date?.ToString("yyyy-MM-dd") ?? "—"),
+            new("距离", Measure(stats?.Distance, "km")),
+            new("GPS 爬升", Measure(stats?.Ascent, "m")),
+            new("GPS 下降", Measure(stats?.Descent, "m")),
+            new("最高海拔", Measure(stats?.Maximum, "m")),
+            new("最低海拔", Measure(stats?.Minimum, "m")),
+            new("全程用时", stats?.Elapsed?.ToString(@"d\.hh\:mm\:ss") ?? "—"),
+            new("全程均速", Measure(stats?.Average, "km/h")),
+            new("运动均速", Measure(stats?.MovingAverage, "km/h")),
+            new("轨迹点", stats?.Points.ToString() ?? "—"),
+            new("标注数", stats?.Markers.ToString() ?? "—"),
+            new("文件格式", row.Format),
+            new("所在文件夹", row.Folder)
+        ]);
+    }
+
+    private void LocateRightRow(TrackIndexRow row)
+    {
+        var folder = _snapshot.Folders.FirstOrDefault(f => LocalTrackIndex.Paths.Equals(f.Path, row.Folder));
+        if (folder == null) return;
+        _updating = true;
+        try
+        {
+            _state.Right = folder.Path;
+            _destination.SelectedItem = folder;
+            if (!FilterTracks(_rightSearch, folder.Path).Contains(row))
+                _rightSearch.Input.Clear();
+            _rightSearch.Stop();
+            SetItems(_b, FilterTracks(_rightSearch, folder.Path));
+            _b.UnselectAll();
+            _b.SelectedItem = row;
+            _b.ScrollIntoView(row);
+            _previewGrid = _b;
+        }
+        finally { _updating = false; }
+        SaveState();
     }
 
     private async Task PreviewAsync(TrackIndexRow[] rows, DataGrid? source = null, bool fit = true)
     {
         _previewGrid = source;
         _transientTracks = rows;
+        ShowTrackInfo(source?.CurrentItem is TrackIndexRow focus && rows.Contains(focus) ? focus : rows.FirstOrDefault(), rows.Length);
+        if (rows.Length > 0 && source != null && Host != null)
+            await Host.ShowObjectPropertiesAsync(CancellationToken.None);
         _pickedPath = null;
         if (rows.Length > 0) await _main.Map.PrioritizeTrackLayerAsync("local");
         await RefreshMapTracksAsync(fit ? rows.Select(row => row.Path).ToArray() : [], debounce: true);
@@ -186,6 +249,13 @@ internal sealed partial class LocalTrackPanel
             return;
         }
         if (message.TrackId is not { } id || !_mapRows.TryGetValue(id, out var row)) return;
+        if (message.Type == "LocalTrackClicked")
+        {
+            if (Host != null) await Host.RevealLocalTracksAsync();
+            LocateRightRow(row);
+            if (Host != null) await Host.ShowObjectPropertiesAsync(CancellationToken.None);
+        }
+        ShowTrackInfo(row);
         _pickedPath = row.Path;
         await _main.Map.SetLocalTrackSelectionAsync([id]);
         if (message.Type != "LocalTrackContextMenuRequested" || _job is not null) return;

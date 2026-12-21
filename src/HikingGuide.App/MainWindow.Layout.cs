@@ -87,7 +87,7 @@ public partial class MainWindow
         UpperBottomSplitterRow.Height=new GridLength(v.AnyUpper&&v.AnyBottom?6:0);
         UpperBottomSplitter.Visibility=Shown(v.AnyUpper&&v.AnyBottom);
         GuideTab.Visibility=Shown(v.Guide);PlanningTab.Visibility=Shown(v.Planning);AnalysisTab.Visibility=Shown(v.Analysis);FavoritesTab.Visibility=Shown(v.Favorites);
-        _localTracksTab.Visibility=Shown(v.LocalTracks);
+        _localTracksTab.Visibility=Shown(v.LocalTracks); WeatherTab.Visibility=Shown(v.Weather); WeatherPanelMenu.IsChecked=v.Weather;
         BottomTabs.Visibility=Shown(v.AnyBottom);MainStatusBar.Visibility=Shown(v.Status);
         if(BottomTabs.SelectedItem is not TabItem {Visibility:Visibility.Visible})
             BottomTabs.SelectedItem=BottomTabs.Items.OfType<TabItem>().FirstOrDefault(t=>t.Visibility==Visibility.Visible&&t.IsEnabled);
@@ -112,7 +112,7 @@ public partial class MainWindow
         service.Current.PanelVisibility=panel switch{
             "Project"=>v with{Project=shown},"Map"=>v with{Map=shown},"Properties"=>v with{Properties=shown},
             "Guide"=>v with{Guide=shown},"Planning"=>v with{Planning=shown},"Analysis"=>v with{Analysis=shown},
-            "Favorites"=>v with{Favorites=shown},"LocalTracks"=>v with{LocalTracks=shown},"Status"=>v with{Status=shown},_=>throw new ArgumentException("未知面板。",nameof(panel))};
+            "Favorites"=>v with{Favorites=shown},"Weather"=>v with{Weather=shown},"LocalTracks"=>v with{LocalTracks=shown},"Status"=>v with{Status=shown},_=>throw new ArgumentException("未知面板。",nameof(panel))};
         ApplyPanelVisibility();UpdateLayout();
         PanelLayoutSaveTask=SavePanelLayoutSafelyAsync();await PanelLayoutSaveTask;
     }
@@ -125,7 +125,7 @@ public partial class MainWindow
     }
     private async void ShowBottomPanel(int index,bool showMap=false)
     {
-        var name=index switch{0=>"Guide",1=>"Planning",2=>"Analysis",3=>"Favorites",_=>throw new ArgumentOutOfRangeException(nameof(index))};
+        var name=index switch{0=>"Guide",1=>"Planning",2=>"Analysis",3=>"Favorites",4=>"LocalTracks",5=>"Weather",_=>throw new ArgumentOutOfRangeException(nameof(index))};
         var savePanel=SetPanelVisibilityAsync(name,true);
         var saveMap=showMap?SetPanelVisibilityAsync("Map",true):Task.CompletedTask;
         BottomTabs.SelectedIndex=index;

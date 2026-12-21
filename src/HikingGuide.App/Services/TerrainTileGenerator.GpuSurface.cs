@@ -28,7 +28,7 @@ public sealed partial class TerrainTileGenerator
         lock(_sync)
         {
             var choice=settings.DemDatabaseId is {} id?Sampler.Describe(id):null;
-            var db=catalog.Databases.FirstOrDefault(d=>d.Id==settings.DemDatabaseId);
+            var db=catalog.Sources.FirstOrDefault(d=>d.Id==settings.DemDatabaseId);
             var prefix=choice is null||db is null?null:$"/contour-dem/{choice.Id:N}/{db.Fingerprint}/rgb-516-mask-v2/";
             if(prefix!=_surfacePrefix||!settings.ContoursVisible)
             {var old=_surfaceGeneration;_surfaceGeneration=new();old.Cancel();}
@@ -43,7 +43,7 @@ public sealed partial class TerrainTileGenerator
         string? prefix;Guid? dem;long capacity;CancellationToken token;
         lock(_sync){if(_surfaceClearing)throw new OperationCanceledException();prefix=_surfacePrefix;dem=_surfaceDem;capacity=_surfaceCapacity;token=_surfaceGeneration.Token;}
         if(prefix is null||dem is null||!uri.AbsolutePath.StartsWith(prefix,StringComparison.Ordinal))throw new OperationCanceledException();
-        var current=catalog.Databases.FirstOrDefault(d=>d.Id==dem);
+        var current=catalog.Sources.FirstOrDefault(d=>d.Id==dem);
         if(current is null||!prefix.Contains('/'+current.Fingerprint+'/',StringComparison.Ordinal))throw new OperationCanceledException();
         var parts=uri.AbsolutePath[prefix.Length..].Split('/');
         if(parts.Length!=3||!int.TryParse(parts[0],out var z)||!int.TryParse(parts[1],out var x)||!parts[2].EndsWith(".rgba",StringComparison.Ordinal)||!int.TryParse(parts[2][..^5],out var y))throw new ArgumentException("GPU高程瓦片参数无效。");

@@ -1,4 +1,4 @@
-﻿using System.ComponentModel;
+using System.ComponentModel;
 using System.Globalization;
 using System.IO;
 using System.Windows;
@@ -28,6 +28,7 @@ public sealed partial class GuideWorkbenchControl : UserControl
         public string CalculationStatus { get; set; } = "";
         public Dictionary<string, string> BoundaryTooltips { get; init; } = [];
         public string BoundaryTooltip(string key) => BoundaryTooltips.GetValueOrDefault(key) ?? GuideTablePresentation.BoundaryTooltip(Values.GetValueOrDefault(key)?.ToString() ?? "");
+        public void NotifyWeather()=>PropertyChanged?.Invoke(this,new("Item[]"));
         public void UpdateValues(Row row)
         {
             foreach (var pair in row.Values) Values[pair.Key] = pair.Value;
@@ -71,11 +72,11 @@ public sealed partial class GuideWorkbenchControl : UserControl
     private readonly ComboBox _source = new() { MinWidth = 210, DisplayMemberPath = "Name", Margin = new(3) };
     private readonly TextBox[] _speeds = [new() { Width = 55 }, new() { Width = 55 }, new() { Width = 55 }];
     private readonly TextBlock _status = new() { Margin = new(4), TextWrapping = TextWrapping.Wrap };
-    private readonly DataGrid _table = new() { AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false, EnableRowVirtualization = true, EnableColumnVirtualization = true, FrozenColumnCount = 3, SelectionMode = DataGridSelectionMode.Single };
+    private readonly DataGrid _table = new() { AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false, EnableRowVirtualization = true, EnableColumnVirtualization = false, UseLayoutRounding = true, SelectionMode = DataGridSelectionMode.Single };
     private readonly ComboBox _plan = new() { Width = 130, DisplayMemberPath = "Name" };
     private readonly Button _confirmDailyStarts = new() { Content = "确认每日边界", Margin = new(3), Padding = new(5, 2, 5, 2), IsEnabled = false,
         ToolTip = "每日起点已删除或方案待确认时，核对并确认当前显示的行程；保留出发时间、人工用时和备注，不自动猜测替代节点。" };
-    private readonly DataGrid _days = new() { AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false, MaxHeight = 120 };
+    private readonly DataGrid _days = new() { AutoGenerateColumns = false, CanUserAddRows = false, CanUserDeleteRows = false };
     private readonly DispatcherTimer _monitor = new() { Interval = TimeSpan.FromSeconds(2) };
     private HikingProject? _project;
     private CancellationTokenSource? _calculation;
@@ -90,9 +91,9 @@ public sealed partial class GuideWorkbenchControl : UserControl
     public Task? CalculationTask { get; private set; }
     private bool _closeSuspended;
     private Task _calculationCompletion = Task.CompletedTask;
-    public void SuspendForClose() { _closeSuspended = true; _monitor.Stop(); _calculation?.Cancel(); }
+    public void SuspendForClose() { RememberDailyBounds(); _closeSuspended = true; _monitor.Stop(); _calculation?.Cancel(); }
     public Task WaitForBackgroundUpdatesAsync() => Task.WhenAll(CalculationTask ?? Task.CompletedTask, _calculationCompletion);
-    public void ResumeAfterCancelledClose() { _closeSuspended = false; SelectProject(Main?.MapContextProject); if (IsLoaded) _monitor.Start(); }
+    public void ResumeAfterCancelledClose() { _closeSuspended = false; SelectProject(Main?.MapContextProject); if (IsLoaded || _dailyWindow != null) _monitor.Start(); }
     public void SetSourceForAutomation(Guid? id, bool gps) => _source.SelectedItem = _source.Items.OfType<SourceChoice>().First(c => c.Gps == gps && (gps || c.Id == id));
     public void SetSpeedsForAutomation(string flat, string gentle, string steep) { _speeds[0].Text = flat; _speeds[1].Text = gentle; _speeds[2].Text = steep; SaveSpeeds(); }
     public void RefreshForAutomation() => RefreshRows();
@@ -155,7 +156,7 @@ public sealed partial class GuideWorkbenchControl : UserControl
     {
         UseBorderOnlySelection(_table);
         UseBorderOnlySelection(_days);
-        ObserveAutoFit(_table); ObserveAutoFit(_days);
+        ConfigureGuideGrid(_table); ConfigureGuideGrid(_days);
         var dock = new DockPanel { Margin = new(5) }; Content = dock;
         var top = new StackPanel(); DockPanel.SetDock(top, Dock.Top); dock.Children.Add(top);
         var settings = new WrapPanel(); top.Children.Add(settings);
@@ -174,10 +175,12 @@ public sealed partial class GuideWorkbenchControl : UserControl
         Button(settings, "地点情况管理", () => { ManageLocations(); return Task.CompletedTask; });
         Button(settings, "人工数据归档", () => { ShowArchives(); return Task.CompletedTask; });
         Button(settings, "导出攻略Excel", ExportAsync);
+        Button(settings, "打开每日行程方案面板", () => { ShowDaily(); return Task.CompletedTask; });
+        InstallWeatherButtons(settings);
         top.Children.Add(_status);
-        var bottom = new DockPanel { Margin = new(0, 5, 0, 0) }; DockPanel.SetDock(bottom, Dock.Bottom); dock.Children.Add(bottom);
-        var dayControls = new StackPanel { Orientation = Orientation.Horizontal }; DockPanel.SetDock(dayControls, Dock.Top); bottom.Children.Add(dayControls);
-        AddLabel(dayControls, "每日行程方案："); dayControls.Children.Add(_plan); AddLabel(dayControls, "选择出发时间后自动更新计划抵达时间；方案列点击节点设置每日起点。边界失效时请先确认每日边界。");
+        var bottom = _dailyContent;
+        var dayControls = new WrapPanel(); DockPanel.SetDock(dayControls, Dock.Top); bottom.Children.Add(dayControls);
+        AddLabel(dayControls, "每日行程方案："); dayControls.Children.Add(_plan); AddLabel(dayControls, "选择出发时间后自动更新计划抵达时间。");
         bottom.Children.Add(_days); dock.Children.Add(_table);
         foreach (var (name, property, editable) in new[] { ("天数", "Number", false), ("起点", "Start", false), ("终点", "End", false), ("出发时间", "Departure", true), ("距离km", "Distance", false), ("爬升m", "Ascent", false), ("下降m", "Descent", false), ("计划总用时h", "Duration", false), ("备注", "Notes", true) })
         {
@@ -195,8 +198,8 @@ public sealed partial class GuideWorkbenchControl : UserControl
         _table.SelectionChanged += (_, _) => { if (!_loading && _table.SelectedItem is Row row) Main?.LocateGuideNode(row.Id); };
         _source.SelectionChanged += async (_, _) => { if (!_loading && _project is not null && _source.SelectedItem is SourceChoice source) { if (!CommitEdits()) return; _project.UpdateGuideData(d => { d.Settings = d.Settings with { ElevationSourceKind = source.Gps ? GuideElevationSourceKind.Gps : GuideElevationSourceKind.Dem, DemDatabaseId = source.Id }; if (d.Derived is not null) d.Derived = d.Derived with { IsStale = true }; }); SaveSoon(); await CalculateAsync(); } };
         _plan.SelectionChanged += (_, _) => { if (!_loading) RefreshDays(); };
-        Loaded += (_, _) => { RestoreRegisteredColumnWidths(); SelectProject(Main?.MapContextProject); _monitor.Start(); };
-        Unloaded += async (_, _) => { _monitor.Stop(); _calculation?.Cancel(); await FlushColumnWidthsAsync(); };
+        Loaded += (_, _) => { RestoreRegisteredColumnWidths(); RestoreOrder(_days); SelectProject(Main?.MapContextProject); _monitor.Start(); };
+        Unloaded += async (_, _) => { if (_dailyWindow == null) { _monitor.Stop(); _calculation?.Cancel(); } await FlushColumnWidthsAsync(); };
         _columnWidthSaveTimer.Tick += async (_, _) => await FlushColumnWidthsAsync();
         _monitor.Tick += async (_, _) => { CalculationTask = CheckInputsAsync(); await CalculationTask; };
     }
@@ -238,12 +241,12 @@ public sealed partial class GuideWorkbenchControl : UserControl
             if (_presentation != presentation && !_table.IsKeyboardFocusWithin && !_days.IsKeyboardFocusWithin) RefreshRows();
             return;
         }
-        CommitEdits(); _calculation?.Cancel(); _project = project; _inputFingerprint = null; _structure = null;
+        CommitEdits(); _calculation?.Cancel(); ResetGuideForecast(); _project = project; _inputFingerprint = null; _structure = null;
         _loading = true;
         try
         {
             var choices = new List<SourceChoice> { new(null, "GPS原始高程", true) };
-            choices.AddRange(Host.DemCatalog.Databases.Select(d => new SourceChoice(d.Id, d.Name)));
+            choices.AddRange(Host.DemCatalog.Sources.Select(d => new SourceChoice(d.Id, d.Name)));
             if (project?.GuideData.Settings.DemDatabaseId is Guid savedDem && choices.All(c => c.Id != savedDem)) choices.Add(new(savedDem, "项目保存的DEM（未连接）"));
             _source.ItemsSource = choices;
             if (project is not null)
@@ -348,8 +351,13 @@ public sealed partial class GuideWorkbenchControl : UserControl
             }
             _presentation = Presentation(_project);
             _snapshot = GuideExportSnapshotBuilder.Build(_project);
-            var identity = string.Join('|', _snapshot.Columns.Select(c => c.Key));
-            if (!Equals(_table.Tag, identity)) { foreach (var old in _table.Columns) UnregisterColumnWidth(old); _table.Columns.Clear(); foreach (var c in _snapshot.Columns) AddColumn(c); _table.Tag = identity; }
+            var identity = string.Join('|', _snapshot.Columns.Select(c => (c.Key, c.Header)));
+            if (!Equals(_table.Tag, identity)) { _table.FrozenColumnCount=0; foreach (var old in _table.Columns) UnregisterColumnWidth(old); _table.Columns.Clear(); foreach (var c in _snapshot.Columns) AddColumn(c); AddWeatherColumns(); RestoreOrder(_table);
+                for(int i=0;i<3;i++){
+                    _table.Columns[i].DisplayIndex=i;
+                    _table.Columns[i].CanUserReorder=false;
+                }
+                _table.FrozenColumnCount=3; _table.Tag = identity; }
             var selected = (_table.SelectedItem as Row)?.Id;
             var derivedNodes = _project.GuideData.Derived?.Nodes.ToDictionary(n => n.GuideNodeId);
             var rows = _snapshot.Rows.Select(r => new Row { Id = r.NodeId, Values = r.Values.ToDictionary(), Save = SaveCell,
@@ -365,8 +373,9 @@ public sealed partial class GuideWorkbenchControl : UserControl
             if (existing.Select(r => r.Id).SequenceEqual(rows.Select(r => r.Id)))
                 for (var i = 0; i < rows.Length; i++) existing[i].UpdateValues(rows[i]);
             else { _table.ItemsSource = rows; _table.SelectedItem = rows.FirstOrDefault(r => r.Id == selected); }
+            RefreshWeatherCells();
             var selectedPlan = (_plan.SelectedItem as PlanChoice)?.Id;
-            var choices = _project.GuideData.Plans.OrderBy(p => p.Order).Select((p, i) => new PlanChoice(p.PlanId, $"行进方案{i + 1}" + (_snapshot.PlanTimings[p.PlanId].NeedsReview ? "（需确认）" : ""))).ToArray();
+            var choices = _project.GuideData.Plans.OrderBy(p => p.Order).Select((p, i) => new PlanChoice(p.PlanId, p.DisplayName(i) + (_snapshot.PlanTimings[p.PlanId].NeedsReview ? "（需确认）" : ""))).ToArray();
             _plan.ItemsSource = choices; _plan.SelectedItem = choices.FirstOrDefault(p => p.Id == selectedPlan) ?? choices[0];
             if (_calculation is null)
             {
@@ -424,7 +433,7 @@ public sealed partial class GuideWorkbenchControl : UserControl
         column.Header = c.Header; column.SortMemberPath = c.Key; column.CanUserSort = false; column.Width = c.Key is "GuideNodeName" or "RoadCondition" ? 180 : c.Key.StartsWith("Plan:", StringComparison.Ordinal) ? 160 : 105;
         if (c.Key == "Index")
         {
-            var headerStyle = new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader));
+            var headerStyle = new Style(typeof(System.Windows.Controls.Primitives.DataGridColumnHeader), _table.ColumnHeaderStyle);
             headerStyle.Setters.Add(new Setter(Control.HorizontalContentAlignmentProperty, HorizontalAlignment.Center));
             headerStyle.Setters.Add(new Setter(Control.VerticalContentAlignmentProperty, VerticalAlignment.Center));
             column.HeaderStyle = headerStyle;
@@ -504,18 +513,6 @@ public sealed partial class GuideWorkbenchControl : UserControl
         var text = string.Join("\n\n", _project.GuideData.Manual.ArchivedSegments.Select(a => $"归档时间：{a.ArchivedAt.LocalDateTime}\n原因：{a.Reason}\n计划用时：{a.Data.PlannedDurationHours}\n{a.Data.RoadCondition}"));
         new Window { Owner = Window.GetWindow(this), Title = "人工分段数据归档（只读，可复制）", Width = 700, Height = 450, Content = new TextBox { Text = text, IsReadOnly = true, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } }.ShowDialog();
     }
-    private void ManagePlans()
-    {
-        if (_project is null || !CommitEdits()) return;
-        var project = _project; var list = new ListBox { DisplayMemberPath = "Name", MinHeight = 160 }; var panel = new DockPanel { Margin = new(10) }; var buttons = new WrapPanel(); DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons); panel.Children.Add(list);
-        var window = new Window { Owner = Window.GetWindow(this), Title = "行进方案管理", Width = 440, Height = 280, Content = panel };
-        void Refresh() { var selected = (list.SelectedItem as PlanChoice)?.Id; var plans = project.GuideData.Plans.OrderBy(p => p.Order).ToArray(); for (var i = 0; i < plans.Length; i++) plans[i].Order = i; var choices = plans.Select((p, i) => new PlanChoice(p.PlanId, $"行进方案{i + 1}" + (p.NeedsReview ? "（需重新确认）" : ""))).ToArray(); list.ItemsSource = choices; list.SelectedItem = choices.FirstOrDefault(c => c.Id == selected) ?? choices[0]; SaveSoon(); RefreshRows(); }
-        Button(buttons, "增加方案", () => { project.UpdateGuideData(d => d.Plans.Add(new() { Order = d.Plans.Count })); Refresh(); return Task.CompletedTask; });
-        Button(buttons, "删除方案", () => { if (project.GuideData.Plans.Count == 1) throw new ArgumentException("至少保留一个方案。"); if (list.SelectedItem is PlanChoice c && MessageBox.Show(window, "确认删除该行进方案？其每日边界和出发时间将删除。", "删除方案", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { project.UpdateGuideData(d => d.Plans.RemoveAll(p => p.PlanId == c.Id)); Refresh(); } return Task.CompletedTask; });
-        foreach (var (label, delta) in new[] { ("上移", -1), ("下移", 1) }) Button(buttons, label, () => { if (list.SelectedItem is PlanChoice c) project.UpdateGuideData(d => { var sorted = d.Plans.OrderBy(p => p.Order).ToList(); var index = sorted.FindIndex(p => p.PlanId == c.Id); var other = index + delta; if (other < 0 || other >= sorted.Count) return; (sorted[index], sorted[other]) = (sorted[other], sorted[index]); for (var i = 0; i < sorted.Count; i++) sorted[i].Order = i; }); Refresh(); return Task.CompletedTask; });
-        Button(buttons, "确认现存每日起点", () => { if (list.SelectedItem is PlanChoice c && ConfirmDailyBoundaries(c.Id, window)) Refresh(); return Task.CompletedTask; });
-        Refresh(); window.ShowDialog(); RefreshRows();
-    }
     private bool ConfirmDailyBoundaries(Guid planId, Window? owner)
     {
         if (_project is not { } project || !CommitEdits()) return false;
@@ -529,19 +526,6 @@ public sealed partial class GuideWorkbenchControl : UserControl
         project.UpdateGuideData(d => GuideDataReconciler.ConfirmExistingDailyStarts(d.Plans.First(p => p.PlanId == plan.PlanId), ids));
         SaveSoon(); RefreshRows(); return true;
     }
-    private void ManageLocations()
-    {
-        if (_project is null || !CommitEdits()) return;
-        var project = _project; var list = new ListBox { DisplayMemberPath = "Name" }; var name = new ComboBox { IsEditable = true, ItemsSource = GuideDataReconciler.LocationPresets, Width = 170 }; var panel = new DockPanel { Margin = new(10) }; var buttons = new WrapPanel(); DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons); buttons.Children.Add(name); panel.Children.Add(list);
-        var window = new Window { Owner = Window.GetWindow(this), Title = "地点情况管理（移除不删除已填值）", Width = 540, Height = 350, Content = panel };
-        void Refresh() { list.ItemsSource = project.GuideData.Settings.LocationConditions.Where(d => d.IsActive).OrderBy(d => d.Order).ToArray(); SaveSoon(); RefreshRows(); }
-        Button(buttons, "添加 / 恢复", () => { project.UpdateGuideData(d => GuideDataReconciler.AddCondition(d.Settings, name.Text, GuideDataReconciler.LocationPresets.Contains(name.Text) ? name.Text : null)); Refresh(); return Task.CompletedTask; });
-        Button(buttons, "移除", () => { if (list.SelectedItem is LocationConditionDefinition c) project.UpdateGuideData(d => GuideDataReconciler.RemoveCondition(d.Settings, c.DefinitionId)); Refresh(); return Task.CompletedTask; });
-        Button(buttons, "改名", () => { if (list.SelectedItem is LocationConditionDefinition c) { var text = name.Text.Trim(); if (text.Length == 0 || project.GuideData.Settings.LocationConditions.Any(d => d.IsActive && d.DefinitionId != c.DefinitionId && d.Name == text)) throw new ArgumentException("地点情况名称为空或重复。"); project.UpdateGuideData(d => d.Settings.LocationConditions[d.Settings.LocationConditions.IndexOf(c)] = c with { Name = text }); Refresh(); } return Task.CompletedTask; });
-        foreach (var (label, delta) in new[] { ("上移", -1), ("下移", 1) }) Button(buttons, label, () => { if (list.SelectedItem is LocationConditionDefinition c) project.UpdateGuideData(d => { var sorted = d.Settings.LocationConditions.Where(x => x.IsActive).OrderBy(x => x.Order).ToList(); var index = sorted.FindIndex(x => x.DefinitionId == c.DefinitionId); var other = index + delta; if (other < 0 || other >= sorted.Count) return; (sorted[index], sorted[other]) = (sorted[other], sorted[index]); for (var i = 0; i < sorted.Count; i++) { var old = sorted[i]; d.Settings.LocationConditions[d.Settings.LocationConditions.IndexOf(old)] = old with { Order = i }; } }); Refresh(); return Task.CompletedTask; });
-        list.SelectionChanged += (_, _) => { if (list.SelectedItem is LocationConditionDefinition c) name.Text = c.Name; };
-        Refresh(); window.ShowDialog(); RefreshRows();
-    }
     private async Task ExportAsync()
     {
         if (_project is null || !CommitEdits()) return;
@@ -553,7 +537,7 @@ public sealed partial class GuideWorkbenchControl : UserControl
             if (project.GuideData.Derived is { } old && old.InputFingerprint != fingerprint) project.UpdateGuideData(d => d.Derived = old with { IsStale = true });
         }
         catch (Exception error) { _status.Text = error.Message + "（导出使用带警告的历史数据）"; }
-        var snapshot = GuideExportSnapshotBuilder.Build(_project);
+        var snapshot = WithWeather(GuideExportSnapshotBuilder.Build(_project));
         if (snapshot.Warnings.Count > 0 && MessageBox.Show(Window.GetWindow(this), string.Join("\n", snapshot.Warnings) + "\n\n是否按当前结果继续导出？", "攻略导出提示", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         var dialog = new SaveFileDialog { Title = "导出完整攻略Excel", Filter = "Excel工作簿 (*.xlsx)|*.xlsx", FileName = snapshot.TrackName + "攻略.xlsx", OverwritePrompt = true };
         if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;

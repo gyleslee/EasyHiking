@@ -58,7 +58,7 @@ public sealed partial class MainViewModel
             var coordinator=new ElevationAnalysisCoordinator(host.DemCatalog, (IElevationProvider?)host.DemProvider ?? GpsPropertiesProvider.Instance);
             var gps=await coordinator.AnalyzeGpsAsync(project,target,analysisProfile,cancellationToken:token);
             Set("累计爬升\n(GPS)",Meters(gps.Summary.AscentMeters)+(gps.Summary.Availability==ElevationAvailability.Partial?"（覆盖不完整）":""));Set("累计下降\n(GPS)",Meters(gps.Summary.DescentMeters)+(gps.Summary.Availability==ElevationAvailability.Partial?"（覆盖不完整）":""));
-            var database=app?.DemCatalog.Databases.FirstOrDefault(d=>d.Id==demId);
+            var database=app?.DemCatalog.Sources.FirstOrDefault(d=>d.Id==demId);
             if(app?.DemProvider is null||database is null)
             {foreach(var n in new[]{"累计爬升\n(DEM)","累计下降\n(DEM)","最高海拔","最低海拔"})Set(n,"未选择地形DEM");return;}
             var dem=await coordinator.AnalyzeDemAsync(project,target,database.Id,analysisProfile,cancellationToken:token);

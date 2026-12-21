@@ -5,6 +5,23 @@ namespace HikingGuide.Application.Tests;
 
 public sealed class MapCoordinateSystemTests
 {
+    [Theory]
+    [InlineData("x={x}&y={y}&z={z}")]
+    [InlineData("x={$x}&y={$y}&z={$z}")]
+    public void ExplicitNumberedServers(string variables)
+    {
+        var url="https://maps{switch:1,2,3,4}.example.com/vt?lyrs=y&hl=zh-CN&gl=CN&"+variables+"&scale=2";
+        var parsed=MapTileTemplateParser.Parse(url);
+        Assert.Equal(new[]{"1","2","3","4"},parsed.ServerTokens);
+        Assert.Equal("https://maps4.example.com/vt?lyrs=y&hl=zh-CN&gl=CN&x=53940&y=26421&z=16&scale=2",
+            MapTileTemplateParser.BuildTileUrl(parsed.NormalizedTemplates[3],16,53940,26421));
+        var source=new MapSourceDefinition{UrlTemplate=url,TileSize=512,CoordinateSystem=MapSourceCoordinateSystem.Gcj02};
+        var copy=source.DeepCopy();
+        Assert.Equal(512,copy.TileSize);
+        copy.TileSize=256;
+        Assert.NotEqual(OfflineMapSourceIdentity.Fingerprint(source),OfflineMapSourceIdentity.Fingerprint(copy));
+    }
+
     [Fact]public void UserAutonaviTemplateExpandsFourServersAndPreservesRaw()
     {
         const string raw="http://webst{$s}.is.autonavi.com/appmaptile?x={x}&y={y}&z={z}&lang=zh_cn&size=1&scale=1&style=8";

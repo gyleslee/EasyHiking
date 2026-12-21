@@ -32,6 +32,7 @@ public sealed partial class MapSourceTemplateService
             try { MapTileTemplateParser.Parse(source.UrlTemplate); }
             catch (ArgumentException error) { result.Errors.Add(error.Message); }
         }
+        if (source.TileSize is not (256 or 512)) result.Errors.Add("瓦片大小请选择 256 或 512 像素。");
         if (source.MinZoom is < 0 or > 24) result.Errors.Add("最小缩放必须在 0～24 之间。");
         if (source.MaxZoom is < 0 or > 24) result.Errors.Add("最大缩放必须在 0～24 之间。");
         if (source.MinZoom > source.MaxZoom) result.Errors.Add("最小缩放不能大于最大缩放。");

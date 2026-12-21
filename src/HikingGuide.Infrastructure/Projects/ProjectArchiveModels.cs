@@ -43,7 +43,7 @@ internal sealed class ProjectArchiveSnapshot
     public required byte[] ManualData { get; init; }
     public required byte[] AnalysisProfile { get; init; }
     public required byte[] AnalysisResult { get; init; }
-    public required byte[] ElevationAnalyses { get; init; }
+    public required HikingGuide.Core.Elevation.ElevationAnalysisResult[] ElevationAnalyses { get; init; }
     public required byte[] Settings { get; init; }
     public required IReadOnlyDictionary<string, byte[]> GuideData { get; init; }
     public required byte[] MediaManifest { get; init; }

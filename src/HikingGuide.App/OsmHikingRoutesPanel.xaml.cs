@@ -277,7 +277,7 @@ public partial class OsmHikingRoutesPanel : UserControl
         {
             if (Main is { } viewModel) await viewModel.Map.PrioritizeTrackLayerAsync("osm");
             Main?.SetOsmRouteProperties([new("路线名称", route.Name), new("状态", "正在读取路线…")]);
-            if (Owner is { } owner) await owner.ShowOsmRoutePropertiesAsync(request.Token);
+            if (Owner is { } owner) await owner.ShowObjectPropertiesAsync(request.Token);
             var source = SourceName(route);
             var (geometry, tracks) = await Task.Run(() =>
             {
@@ -369,7 +369,7 @@ public partial class OsmHikingRoutesPanel : UserControl
     {
         if (System.Windows.Application.Current is not App app || app.DemProvider is null ||
             app.GlobalSettingsService.Current.Terrain3D?.TerrainDemDatabaseId is not Guid databaseId ||
-            app.DemCatalog.Databases.FirstOrDefault(database => database.Id == databaseId) is not { } dem)
+            app.DemCatalog.Sources.FirstOrDefault(database => database.Id == databaseId) is not { } dem)
             return [];
         if (track is null) return [];
         var key = (route.GeometryKey, dem.Fingerprint);

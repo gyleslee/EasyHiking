@@ -13,6 +13,7 @@ namespace HikingGuide.Infrastructure.TrackFiles;
 
 public sealed class MergedExportSelection
 {
+    public bool PreferStandardLineStrings { get; init; }
     public HashSet<Guid> TrackIds { get; } = [];
     public HashSet<Guid> MarkerIds { get; } = [];
 }
@@ -119,7 +120,7 @@ public sealed class ProjectMergedExportService
                 var document = format == TrackFileFormat.Gpx
                     ? BuildGpx(project, tracks, waypoints, guides, keys, cancellationToken)
                     : BuildKml(project, tracks, waypoints, guides, keys, format == TrackFileFormat.Kmz,
-                        preserveTrackTimestamps, cancellationToken);
+                        preserveTrackTimestamps, selection.PreferStandardLineStrings, cancellationToken);
                 if (format == TrackFileFormat.Kmz)
                     await WriteKmzAsync(document, project, waypoints, guides, temp, cancellationToken);
                 else await SaveXmlAsync(document, temp, cancellationToken);
@@ -208,7 +209,7 @@ public sealed class ProjectMergedExportService
     }
 
     private static XDocument BuildKml(HikingProject project, Track[] tracks, Waypoint[] waypoints,
-        GuideNode[] guides, Dictionary<Guid, string> keys, bool includeImages, bool preserveTrackTimestamps,
+        GuideNode[] guides, Dictionary<Guid, string> keys, bool includeImages, bool preserveTrackTimestamps, bool preferStandardLines,
         CancellationToken token)
     {
         var document = new XElement(Kml + "Document", new XElement(Kml + "name", TrackExportNames.DocumentName(tracks, project.Name)));
@@ -223,7 +224,7 @@ public sealed class ProjectMergedExportService
             var geometries = ConnectedTrackExportGeometry.Segments(track).Select((segment, index) =>
             {
                 token.ThrowIfCancellationRequested();
-                if (preserveTrackTimestamps && segment.Points.Count > 0 &&
+                if (!preferStandardLines && preserveTrackTimestamps && segment.Points.Count > 0 &&
                     segment.Points.All(point => point.Timestamp.HasValue && point.SourceElevation.HasValue &&
                                                 !point.IsCoordinateEdited))
                     return BuildTimedKmlTrack(segment, token);
@@ -260,7 +261,7 @@ public sealed class ProjectMergedExportService
                 includeImages));
         document.Add(waypointFolder);
         var root = new XElement(Kml + "kml", document);
-        if (preserveTrackTimestamps) root.Add(new XAttribute(XNamespace.Xmlns + "gx", KmlGx.NamespaceName));
+        if (!preferStandardLines && preserveTrackTimestamps) root.Add(new XAttribute(XNamespace.Xmlns + "gx", KmlGx.NamespaceName));
         return new XDocument(new XDeclaration("1.0", "utf-8", null), root);
     }
 

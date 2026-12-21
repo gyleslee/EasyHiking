@@ -96,7 +96,7 @@ public sealed class TrackMergeService
                         SourceElevationFromDem = point.SourceElevationFromDem,
                         Timestamp = point.Timestamp, IsCoordinateEdited = point.IsCoordinateEdited,
                         IsInsertedByEditor = point.IsInsertedByEditor,
-                        OriginalAttributes = new Dictionary<string, string?>(point.OriginalAttributes)
+                        OriginalAttributes = point.HasOriginalAttributes ? new Dictionary<string, string?>(point.OriginalAttributes) : null
                     });
                 result.Segments.Add(copy);
             }

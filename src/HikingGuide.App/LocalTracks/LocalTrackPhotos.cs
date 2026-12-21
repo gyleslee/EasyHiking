@@ -149,7 +149,7 @@ internal static class LocalTrackPhotos
     {
         await AttachToImportAsync(result, token, downloads: downloads);
         var project = new HikingProject { Name = Path.GetFileNameWithoutExtension(result.SourceFile) ?? "轨迹" };
-        var selection = new MergedExportSelection();
+        var selection = new MergedExportSelection { PreferStandardLineStrings = true };
         foreach (var track in result.Tracks)
         { project.Tracks.Add(track); selection.TrackIds.Add(track.Id); }
         foreach (var point in result.Waypoints)

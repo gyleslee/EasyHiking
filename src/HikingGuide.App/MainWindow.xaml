@@ -15,6 +15,38 @@
         <KeyBinding Key="S" Modifiers="Control" Command="{Binding SaveProjectCommand}" />
     </Window.InputBindings>
     <Window.Resources>
+        <Style x:Key="CompactTrackAction" TargetType="MenuItem">
+            <Setter Property="Foreground" Value="Black"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Border x:Name="Action" Background="Transparent" Padding="10,3" MinHeight="22">
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" x:Name="Arrow" Text="▸" Margin="10,0,0,0" Visibility="Collapsed"/>
+                                <Popup x:Name="PART_Popup" Placement="Right" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}" AllowsTransparency="True" Focusable="False">
+                                    <Border Background="{DynamicResource {x:Static SystemColors.MenuBrushKey}}" BorderBrush="{DynamicResource {x:Static SystemColors.ActiveBorderBrushKey}}" BorderThickness="1" Padding="2">
+                                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </Border>
+                                </Popup>
+                                <ContentPresenter ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                            </DockPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="HasItems" Value="True">
+                                <Setter TargetName="Arrow" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Action" Property="Background" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Foreground" Value="{DynamicResource {x:Static SystemColors.GrayTextBrushKey}}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <local:SixCharacterWidthConverter x:Key="SixCharacterWidth" />
         <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <Style x:Key="LocalTrackFolderItem" TargetType="TreeViewItem">
@@ -76,7 +108,7 @@
                           VerticalAlignment="Center" Margin="0,0,5,0" />
             <TextBlock Text="{Binding DisplayName}" TextWrapping="NoWrap"
                        ToolTip="{Binding DisplayName}"
-                       PreviewMouseRightButtonDown="OnNavigationRightClick"
+                       PreviewMouseRightButtonDown="OnNavigationRightClick" ContextMenuOpening="OnTreeMarkerOpening"
                        MouseLeftButtonDown="OnNavigationTextClick"
                        Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=Window}}">
                 <TextBlock.Style>
@@ -94,33 +126,49 @@
                     </Style>
                 </TextBlock.Style>
                 <TextBlock.ContextMenu>
-                    <ContextMenu>
-                        <MenuItem Header="编辑名称与属性…"
+                    <ContextMenu Opened="OnProjectTrackMenuOpened">
+                        <ContextMenu.Resources>
+                            <Style TargetType="MenuItem" BasedOn="{StaticResource CompactTrackAction}"/>
+                        </ContextMenu.Resources>
+                        <MenuItem Header="编辑名称与属性"
                                   Visibility="{Binding PlacementTarget.DataContext.IsEditableGeometry, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.EditProjectGeometryItemCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <Separator />
-                        <MenuItem Header="设为当前工作轨迹"
-                                  Command="{Binding PlacementTarget.Tag.SetActiveTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="设为主攻略轨迹"
                                   Command="{Binding PlacementTarget.Tag.SetMainGuideTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="转为普通轨迹（攻略节点同步转为普通标注）"
+                        <MenuItem Header="转为普通轨迹(攻略节点同步转为普通标注)"
                                   Command="{Binding PlacementTarget.Tag.ClearMainGuideTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="关闭项目"
-                                  Visibility="{Binding PlacementTarget.DataContext.IsProject, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  Command="{Binding PlacementTarget.Tag.CloseProjectContextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="显示公里数标识（所选轨迹）" Visibility="{Binding PlacementTarget.DataContext.CanKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.ShowKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="隐藏公里数标识（所选轨迹）" Visibility="{Binding PlacementTarget.DataContext.CanKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.HideKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="下载标注图片…" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.DownloadTrackLibraryImagesCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="显示本项目轨迹公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanProjectKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.ShowProjectKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="隐藏本项目轨迹公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanProjectKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.HideProjectKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="设置轨迹颜色…"
+                        <MenuItem Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Header="显示所选轨迹" Command="{Binding PlacementTarget.Tag.ShowSelectedTracksCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Header="隐藏所选轨迹" Command="{Binding PlacementTarget.Tag.HideSelectedTracksCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="显示公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.ShowKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="隐藏公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.HideKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="下载标注图片" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.DownloadTrackLibraryImagesCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="搜索沿途地物" Click="OnSearchTrack"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  Tag="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <Separator />
+                        <MenuItem Header="设置轨迹颜色"
                                   Command="{Binding PlacementTarget.Tag.SetTrackColorCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Header="删除轨迹"
+                                  Command="{Binding PlacementTarget.Tag.DeleteGeometryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="复制轨迹" Command="{Binding PlacementTarget.Tag.CopyTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="反转轨迹"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  Command="{Binding PlacementTarget.Tag.ReverseGeometryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="连接轨迹"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  Command="{Binding PlacementTarget.Tag.CreateConnectedTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="合并轨迹"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  Command="{Binding PlacementTarget.Tag.CreateMergedTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="拆分多段轨迹（仅对内含多段轨迹有效）" Command="{Binding PlacementTarget.Tag.SplitPartsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <Separator />
                         <MenuItem Header="进入轨迹编辑模式"
                                   Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.EnterTrackEditContextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
@@ -129,37 +177,22 @@
                                   Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.ExitTrackEditContextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="搜索沿途地物" Click="OnSearchTrack"
-                                  Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  Tag="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="定位轨迹段"
-                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackSegment, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  Command="{Binding PlacementTarget.Tag.FocusTrackSegmentCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="删除轨迹"
-                                  Command="{Binding PlacementTarget.Tag.DeleteGeometryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="反转轨迹"
-                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  Command="{Binding PlacementTarget.Tag.ReverseGeometryCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="合并轨迹"
-                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  Command="{Binding PlacementTarget.Tag.CreateMergedTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="连接轨迹"
-                                  Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                  Command="{Binding PlacementTarget.Tag.CreateConnectedTrackCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="拆分轨迹" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Tag="TrackPointEdit" Command="{Binding PlacementTarget.Tag.SplitTrackSegmentCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="区间裁剪" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Tag="TrackPointEdit" Command="{Binding PlacementTarget.Tag.CutJoinRangeCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="删除此点前轨迹" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Tag="TrackPointEdit" Command="{Binding PlacementTarget.Tag.TrimBeforeCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="删除此点后轨迹" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Tag="TrackPointEdit" Command="{Binding PlacementTarget.Tag.TrimAfterCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="添加轨迹点" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Tag="TrackPointEdit" Command="{Binding PlacementTarget.Tag.AddTrackPointCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="删除轨迹点" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Tag="TrackPointEdit" Command="{Binding PlacementTarget.Tag.DeleteTrackPointCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"  />
                         <Separator />
-                        <MenuItem Header="批量显示所选轨迹" Command="{Binding PlacementTarget.Tag.ShowSelectedTracksCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="批量隐藏所选轨迹" Command="{Binding PlacementTarget.Tag.HideSelectedTracksCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="为所选轨迹重新分配不同颜色" Command="{Binding PlacementTarget.Tag.RecolorSelectedTracksCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="批量关联所选普通标注到当前工作轨迹" Command="{Binding PlacementTarget.Tag.AssociateSelectedWaypointsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="批量编辑标注或攻略节点" Command="{Binding PlacementTarget.Tag.BatchEditMarkersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="选择吸附路段（重合／折返）…" Command="{Binding PlacementTarget.Tag.ChooseSnapBranchCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.Tag.SelectedMarker, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="批量修改为攻略节点" Command="{Binding PlacementTarget.Tag.ConvertSelectedWaypointsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="批量修改为普通节点" Command="{Binding PlacementTarget.Tag.ConvertSelectedGuideNodesCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="批量删除所选轨迹或标注" Command="{Binding PlacementTarget.Tag.DeleteSelectedProjectItemsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="编辑标注或攻略节点" Command="{Binding PlacementTarget.Tag.BatchEditMarkersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="删除标注或攻略节点" Command="{Binding PlacementTarget.Tag.RemoveMarkersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="搜索沿途地物作为标注点" Command="{Binding PlacementTarget.Tag.SearchMarkersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="选择吸附路段(重合/折返)" Command="{Binding PlacementTarget.Tag.ChooseSnapBranchCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.Tag.SelectedMarker, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="修改为攻略节点" Command="{Binding PlacementTarget.Tag.ConvertSelectedWaypointsCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="修改为普通节点" Command="{Binding PlacementTarget.Tag.ConvertSelectedGuideNodesCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <Separator />
                         <MenuItem Header="导出GPX"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsTrack, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.ExportTrackGpxCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="导出KML"
@@ -170,18 +203,16 @@
                                   Visibility="{Binding PlacementTarget.DataContext.IsTrackOrSplitSection, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   Command="{Binding PlacementTarget.Tag.ExportTrackKmzCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
                                   CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <Separator />
-                        <MenuItem Header="编辑标注或攻略节点"
-                                  Command="{Binding PlacementTarget.Tag.EditMarkerCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="删除标注或攻略节点"
-                                  Command="{Binding PlacementTarget.Tag.DeleteMarkerCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
-                        <MenuItem Header="在地图上选择攻略节点吸附位置"
-                                  Command="{Binding PlacementTarget.Tag.PickGuidePositionCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
-                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                         <MenuItem Header="复制为收藏点" Click="OnCopyFavorite"
                                   Visibility="{Binding PlacementTarget.DataContext.IsMarker, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                        <MenuItem Header="查询此处天气" Click="OnMarkerWeather"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsMarker, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                        <MenuItem Header="关闭项目"
+                                  Visibility="{Binding PlacementTarget.DataContext.IsProject, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                  Command="{Binding PlacementTarget.Tag.CloseProjectContextCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}"
+                                  CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="显示本项目轨迹公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanProjectKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.ShowProjectKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
+                        <MenuItem Header="隐藏本项目轨迹公里数标识" Visibility="{Binding PlacementTarget.DataContext.CanProjectKilometerMarks, RelativeSource={RelativeSource AncestorType=ContextMenu}, Converter={StaticResource BooleanToVisibilityConverter}}" Command="{Binding PlacementTarget.Tag.HideProjectKilometersCommand, RelativeSource={RelativeSource AncestorType=ContextMenu}}" CommandParameter="{Binding PlacementTarget.DataContext.Model, RelativeSource={RelativeSource AncestorType=ContextMenu}}" />
                     </ContextMenu>
                 </TextBlock.ContextMenu>
             </TextBlock>
@@ -233,25 +264,32 @@
                 <MenuItem Header="重做" InputGestureText="Ctrl+Y" Command="{Binding RedoCommand}" />
             </MenuItem>
             <MenuItem Header="轨迹编辑">
-                <MenuItem Header="进入轨迹编辑模式" Command="{Binding EnterTrackEditCommand}" />
-                <MenuItem Header="退出轨迹编辑模式" Command="{Binding ExitTrackEditCommand}" />
-                <Separator />
-                <MenuItem Header="添加轨迹点" Command="{Binding AddTrackPointCommand}" />
-                <MenuItem Header="删除轨迹点" Command="{Binding DeleteTrackPointCommand}" InputGestureText="Delete" />
+                <MenuItem Header="设置轨迹颜色" Command="{Binding SetTrackColorCommand}" CommandParameter="{Binding PrimarySelectedTrack}" />
+                <MenuItem Header="删除轨迹" Command="{Binding DeleteGeometryCommand}" />
+                <MenuItem Header="复制轨迹" Command="{Binding CopyTrackCommand}" CommandParameter="{Binding PrimarySelectedTrack}" />
+                <MenuItem Header="反转轨迹" Command="{Binding ReverseGeometryCommand}" />
+                <MenuItem Header="连接轨迹" Command="{Binding CreateConnectedTrackCommand}" />
+                <MenuItem Header="合并轨迹" Command="{Binding CreateMergedTrackCommand}" />
+                <MenuItem Header="拆分多段轨迹" Command="{Binding SplitPartsCommand}" CommandParameter="{Binding PrimarySelectedTrack}" />
                 <Separator />
                 <MenuItem Header="拆分轨迹" Command="{Binding SplitTrackSegmentCommand}" />
-                <MenuItem Header="删除轨迹" Command="{Binding DeleteGeometryCommand}" />
-                <MenuItem Header="反转轨迹" Command="{Binding ReverseGeometryCommand}" />
                 <MenuItem Header="区间裁剪" Command="{Binding CutJoinRangeCommand}" />
                 <MenuItem Header="删除此点前轨迹" Command="{Binding TrimBeforeCommand}" />
                 <MenuItem Header="删除此点后轨迹" Command="{Binding TrimAfterCommand}" />
+                <MenuItem Header="添加轨迹点" Command="{Binding AddTrackPointCommand}" />
+                <MenuItem Header="删除轨迹点" Command="{Binding DeleteTrackPointCommand}" />
                 <Separator />
-                <MenuItem Header="合并轨迹" Command="{Binding CreateMergedTrackCommand}" />
-                <MenuItem Header="连接轨迹" Command="{Binding CreateConnectedTrackCommand}" />
+                <MenuItem Header="编辑标注或攻略节点" Command="{Binding BatchEditMarkersCommand}" />
+                <MenuItem Header="删除标注或攻略节点" Command="{Binding RemoveMarkersCommand}" />
+                <MenuItem Header="搜索沿途地物作为标注点" Command="{Binding SearchMarkersCommand}" CommandParameter="{Binding PrimarySelectedTrack}" />
+                <MenuItem Header="选择吸附路段(重合/折返)" Command="{Binding ChooseSnapBranchCommand}" CommandParameter="{Binding SelectedMarker}" />
+                <MenuItem Header="修改为攻略节点" Command="{Binding ConvertSelectedWaypointsCommand}" />
+                <MenuItem Header="修改为普通节点" Command="{Binding ConvertSelectedGuideNodesCommand}" />
             </MenuItem>
             <MenuItem Header="路线规划">
                 <MenuItem Header="BRouter规划模式" Command="{Binding StartBRouterPlanCommand}" />
                 <MenuItem Header="GOL规划模式" Command="{Binding StartGolPlanCommand}" />
+                <MenuItem Header="轨迹路由规划模式" Command="{Binding StartVisibleTracksPlanCommand}" />
                 <MenuItem Header="手绘规划模式" Command="{Binding StartManualPlanCommand}" />
                 <MenuItem Header="混合规划模式" Command="{Binding StartMixedPlanCommand}" />
                 <MenuItem Header="继续规划路线" Command="{Binding ContinueRoutePlanCommand}" />
@@ -334,6 +372,7 @@
                     <MenuItem x:Name="AnalysisPanelMenu" Header="数据分析" Tag="Analysis" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="FavoritesPanelMenu" Header="收藏点" Tag="Favorites" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="LocalTracksPanelMenu" Header="轨迹管理" Tag="LocalTracks" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
+                    <MenuItem x:Name="WeatherPanelMenu" Header="天气" Tag="Weather" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <MenuItem x:Name="StatusPanelMenu" Header="状态栏" Tag="Status" IsCheckable="True" StaysOpenOnClick="True" Click="OnPanelVisibilityClick" />
                     <Separator />
                     <MenuItem Header="恢复默认面板布局" Click="OnResetPanelLayout" ToolTip="重新显示全部面板并恢复默认面板大小；不改变表格列宽或项目数据。" />
@@ -375,7 +414,7 @@
                     </StackPanel>
                     <TreeView x:Name="ProjectTree" ItemsSource="{Binding NavigationNodes}" ItemContainerStyle="{StaticResource ProjectTreeItemStyle}"
                               ScrollViewer.HorizontalScrollBarVisibility="Auto"
-                              PreviewMouseLeftButtonDown="OnNavigationLeftClick"
+                              PreviewMouseLeftButtonDown="OnNavigationLeftClick" PreviewMouseMove="OnProjectDrag" LostMouseCapture="OnProjectCaptureLost"
                               PreviewKeyDown="OnNavigationKeyDown"
                               VirtualizingStackPanel.IsVirtualizing="True"
                               VirtualizingStackPanel.VirtualizationMode="Recycling"
@@ -392,7 +431,7 @@
                           DragCompleted="OnPanelSplitterDragCompleted" />
 
             <Border x:Name="MapPanel" Grid.Column="2" Margin="6" BorderBrush="#B8B8B8" BorderThickness="1">
-                <local:MapView DataContext="{Binding Map}" />
+                <local:MapView x:Name="WeatherMap" DataContext="{Binding Map}" />
             </Border>
 
             <GridSplitter x:Name="PropertiesPanelSplitter" Grid.Column="3" HorizontalAlignment="Stretch"
@@ -472,7 +511,9 @@
                         <TextBlock Text="{Binding CurrentRouteLegModeLabel}" Margin="0,0,14,0" />
                         <Button Content="下一段：BRouter" Command="{Binding NextBRouterLegCommand}" Margin="0,0,5,0" />
                         <Button Content="下一段：GOL" Command="{Binding NextGolLegCommand}" Margin="0,0,5,0" />
+                        <Button Content="下一段：轨迹路由" Command="{Binding NextVisibleTracksLegCommand}" Margin="0,0,5,0" />
                         <Button Content="下一段：手绘" Command="{Binding NextManualLegCommand}" />
+                        <CheckBox x:Name="ShowPlanningViaPoints" Content="显示途经点" Margin="12,0,0,0" VerticalAlignment="Center" ToolTip="起点和终点始终显示，途经点随缩放调整密度" />
                         <TextBlock Text="右击撤销最后一个点" Margin="12,0,0,0" VerticalAlignment="Center" />
                     </StackPanel>
                     <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,6,0,0">
@@ -537,7 +578,7 @@
                                TextWrapping="Wrap" />
                     <ProgressBar Height="6"
                                  Margin="0,18,0,18"
-                                 IsIndeterminate="True" />
+                                 IsIndeterminate="{Binding UnknownProgress}" Value="{Binding PhotoPercent, Mode=OneWay}" />
                     <Button Content="取消"
                             Width="90"
                             HorizontalAlignment="Center"

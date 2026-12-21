@@ -70,7 +70,7 @@ public partial class App
                 checks[$"Z{z}显示精度符合阈值"]=z>=15?state.GetProperty("vertices").GetInt32()>=points.Length:state.GetProperty("vertices").GetInt32()<points.Length;
                 checks["轨迹攻略高亮箭头同源"]=state.GetProperty("sources").EnumerateArray().All(v=>v.GetString()=="tracks");
                 checks["引擎二次抽稀关闭"]=state.GetProperty("tolerance").GetDouble()==0;
-                checks["双尖角为贴线图案且四种颜色尺寸资源齐全"]=state.GetProperty("arrowType").GetString()=="line"&&state.GetProperty("arrowImage").GetBoolean();
+                checks["双尖角为避让符号且四种颜色尺寸资源齐全"]=state.GetProperty("arrowType").GetString()=="symbol"&&state.GetProperty("arrowImage").GetBoolean();
                 checks["亮暗轨迹分别选择黑白双尖角"]=state.GetProperty("arrowTones").EnumerateArray().Any(v=>v.GetString()=="dark")&&state.GetProperty("arrowTones").EnumerateArray().Any(v=>v.GetString()=="light");
                 if(z==15){await Wait(async()=>(await JS("window.hikingGuideRasterTest.inspect().slots[0].loaded")).GetBoolean(),"临时离线底图未加载");await T10ManualLayoutAsync(window);await Task.Delay(500);await CaptureT10ClientAsync(window,Path.Combine(folder,"Z15完整精度同源轨迹.png"));}
             }

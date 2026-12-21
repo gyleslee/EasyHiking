@@ -1,3 +1,4 @@
+import {keepRoadDetail} from './vector-road-lod.js';
 import { addThemeLayers, removeThemeLayer, themeProbeId } from "./theme-renderer.js";
 
 const genericColors = {
@@ -124,6 +125,7 @@ export function configureMountedSlot(map,slot,value) {
         source.bounds=member.bounds;
       if(!member.isVector)source.tileSize=member.tileSize;
       map.addSource(id,source);
+      if(member.isVector) keepRoadDetail(map,id);
       state={id,signature,slot:id,vectorLayers:[],generic:[],themeImages:[]};
     }
     state.member=member;

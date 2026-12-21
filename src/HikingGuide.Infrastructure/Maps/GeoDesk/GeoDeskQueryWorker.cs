@@ -134,6 +134,9 @@ public sealed class GeoDeskQueryWorker(string executable) : IAsyncDisposable
         await input.FlushAsync(token).ConfigureAwait(false);
 
         var features = new List<JsonElement>();
+        // Reuse a small receive buffer per exchange. Large geometries must not
+        // keep their scratch space alive for the rest of a dense tile.
+        byte[] scratch = [];
         while (true)
         {
             await output.ReadExactlyAsync(header, token).ConfigureAwait(false);
@@ -142,17 +145,19 @@ public sealed class GeoDeskQueryWorker(string executable) : IAsyncDisposable
             uint status = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4));
             int length = BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(8));
             if (length is < 0 or > 8 * 1024 * 1024) throw new IOException("GeoDesk 响应过大。");
-            byte[] payload = new byte[length];
-            await output.ReadExactlyAsync(payload, token).ConfigureAwait(false);
+            if (length > scratch.Length && length <= 65536)
+                scratch = new byte[Math.Max(length, Math.Max(1024, scratch.Length * 2))];
+            var payload = length <= scratch.Length ? scratch : new byte[length];
+            await output.ReadExactlyAsync(payload.AsMemory(0, length), token).ConfigureAwait(false);
             switch (status)
             {
                 case 0: return new(features, false);
                 case 1:
-                    using (var feature = JsonDocument.Parse(payload))
-                        features.Add(feature.RootElement.Clone());
+                    // Parse owns the exact frame contents independently of scratch.
+                    features.Add(JsonElement.Parse(payload.AsSpan(0, length)));
                     break;
                 case 2: return new(features, true);
-                case 3: throw new QueryRejected(Encoding.UTF8.GetString(payload));
+                case 3: throw new QueryRejected(Encoding.UTF8.GetString(payload, 0, length));
                 default: throw new IOException("未知的 GeoDesk 响应。");
             }
         }

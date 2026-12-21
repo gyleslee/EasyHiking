@@ -35,6 +35,7 @@ public partial class DemDatabaseWindow : Window
     {
         _catalog = catalog;
         InitializeComponent();
+        if(catalog.Online!=null)SetupOnline();
         RefreshRows();
         Closing+=(_,e)=>{if(_busy){e.Cancel=true;StatusLabel.Text="正在处理DEM数据，请等待完成后再关闭窗口。";}};
     }

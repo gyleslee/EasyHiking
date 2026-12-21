@@ -19,6 +19,17 @@ public sealed class GpxTrackImporter : ITrackImporter
         progress?.Report(new TrackOperationProgress("正在解析GPX轨迹……"));
         var document = await XmlSupport.LoadSecureDocumentAsync(filePath, cancellationToken)
             .ConfigureAwait(false);
+        return ParseDocument(document, filePath, cancellationToken);
+    }
+
+    public static async Task<TrackImportResult> ReadStreamAsync(Stream stream, string fileName, CancellationToken cancellationToken)
+    {
+        var document = await XmlSupport.LoadSecureDocumentAsync(stream, cancellationToken).ConfigureAwait(false);
+        return ParseDocument(document, fileName, cancellationToken);
+    }
+
+    private static TrackImportResult ParseDocument(XDocument document, string filePath, CancellationToken cancellationToken)
+    {
         var root = document.Root;
         if (root is null || root.Name.LocalName != "gpx")
         {
@@ -171,6 +182,10 @@ public sealed class GpxTrackImporter : ITrackImporter
             SourceElevation = ReadElevation(element, context, result),
             Timestamp = ReadTimestamp(element, context, result)
         };
+        if (!element.Attributes().Any(a => !a.IsNamespaceDeclaration && a.Name.LocalName is not ("lat" or "lon")) &&
+            !element.Elements().Any(child => child.Name.LocalName is not ("ele" or "time")))
+            return point;
+
         XmlSupport.PreserveAttributes(element, point.OriginalAttributes, "gpx:attribute:", "lat", "lon");
         PreservePointAttributes(element, point.OriginalAttributes, result);
         return point;

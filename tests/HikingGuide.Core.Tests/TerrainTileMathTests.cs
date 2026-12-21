@@ -6,7 +6,7 @@ namespace HikingGuide.Core.Tests;
 public sealed class TerrainTileMathTests
 {
     [Theory]
-    [InlineData(12,0)] [InlineData(13,100)] [InlineData(14,100)] [InlineData(15,10)] [InlineData(22,10)]
+    [InlineData(10,0)] [InlineData(11,100)] [InlineData(12,100)] [InlineData(13,50)] [InlineData(14,10)] [InlineData(15,10)] [InlineData(22,10)]
     public void ZoomIntervals(int zoom,int interval)=>Assert.Equal(interval,TerrainTileMath.ContourInterval(zoom));
 
     [Fact]

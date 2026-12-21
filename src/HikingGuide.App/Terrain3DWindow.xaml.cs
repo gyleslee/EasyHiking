@@ -37,11 +37,11 @@ public partial class Terrain3DWindow : Window
     }
     private void Summaries()
     {
-        NativeText.Text=DemBox.SelectedItem is TerrainDemChoice choice?$"地形原生最高级别：Z{choice.MaxNativeZoom}；从地图Z{choice.MaxNativeZoom+1}起可启用3D，更高层级放大现有地形，不生成虚假高精度瓦片。":"请选择可采样的DEM数据库。";
+        NativeText.Text=DemBox.SelectedItem is TerrainDemChoice choice?$"地形输出最高级别：Z{choice.MaxNativeZoom}；从地图Z11起可启用3D，更高层级放大现有地形，不生成虚假高精度瓦片。":"请选择可采样的DEM数据库。";
         var offline=_app.GlobalSettingsService.Current.OfflineTerrain;
         var major=offline.MajorContoursEnabled?$"{offline.MajorContourIntervalMeters}米倍数为主等高线（自定义主线宽）":"主等高线加粗已关闭";
-        var dem=_app.GlobalSettingsService.Current.Terrain3D?.TerrainDemDatabaseId is {} id?_app.DemCatalog.Databases.FirstOrDefault(d=>d.Id==id)?.Name:null;
-        EffectsSummary.Text=$"统一地图DEM：{dem??"未选择"}。等高距：Z13—Z14为{offline.LowContourIntervalMeters}米，Z15起{offline.HighContourIntervalMeters}米；0米线不生成。{major}，与粗细线共同贴合地形。颜色：{offline.ContourColor}。阴影光照：方位315°，高度45°。";
+        var dem=_app.GlobalSettingsService.Current.Terrain3D?.TerrainDemDatabaseId is {} id?_app.DemCatalog.Sources.FirstOrDefault(d=>d.Id==id)?.Name:null;
+        EffectsSummary.Text=$"统一地图DEM：{dem??"未选择"}。等高距：Z11—Z12为{offline.LowContourIntervalMeters}米，Z13为{offline.MiddleContourIntervalMeters}米，Z14起{offline.HighContourIntervalMeters}米；0米线不生成。{major}，与粗细线共同贴合地形。颜色：{offline.ContourColor}。阴影从Z11显示，光照：方位315°，高度45°。";
     }
     private async Task<bool> CommitAsync()
     {
@@ -87,9 +87,13 @@ public partial class Terrain3DWindow : Window
     }
     private async void OnNorth(object sender,RoutedEventArgs e)=>await _map.SetTerrainCameraAsync(true);
     private async void OnDefaultCamera(object sender,RoutedEventArgs e)=>await _map.SetTerrainCameraAsync(false);
-    private async void OnEffects(object sender,RoutedEventArgs e)
+    private void OnEffects(object sender,RoutedEventArgs e)
     {
-        var window=new MapSourceManagerWindow(_app.GlobalSettingsService,_app.MapSourceTestService,_app.MapSourceTemplateService){Owner=this};
-        window.LibraryTabs.SelectedIndex=1;window.ShowDialog();await LoadAsync();
+        var existing = OwnedWindows.OfType<MapSourceManagerWindow>().FirstOrDefault();
+        if (existing != null) { existing.RestoreManager(); return; }
+        var window = new MapSourceManagerWindow(_app.GlobalSettingsService, _app.MapSourceTestService, _app.MapSourceTemplateService) { Owner = this };
+        window.LibraryTabs.SelectedIndex = 1;
+        window.Closed += async (_, _) => { if (IsLoaded) await LoadAsync(); };
+        window.Show();
     }
 }

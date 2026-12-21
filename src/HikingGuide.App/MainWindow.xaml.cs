@@ -55,12 +55,15 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
-        var localTracks = new LocalTracks.LocalTrackPanel(viewModel);
+        var localTracks = new LocalTracks.LocalTrackPanel(viewModel) { Host = this };
         _localTracksTab = new TabItem { Name = "LocalTracksTab", Header = "轨迹管理", Content = localTracks };
         RegisterName(_localTracksTab.Name, _localTracksTab);
         BottomTabs.Items.Add(_localTracksTab);
+        InstallWeather(viewModel);
+        GuideWorkbench.DataContext = viewModel;
+        BottomTabs.SelectedItem = _localTracksTab;
         Closed += (_, _) => localTracks.Dispose();
-        Loaded += (_, _) => RestorePanelLayout();
+        Loaded += (_, _) => { RestorePanelLayout(); OpenFirstDailyPanel(); };
         viewModel.GuideEditsCommit = () => GuideWorkbench.CommitEdits();
         viewModel.AnalysisSelectionChanged += (_, _) => GuideWorkbench.SelectProject(viewModel.MapContextProject);
         viewModel.CloseRequested += (_, _) => Close();
@@ -70,6 +73,14 @@ public partial class MainWindow : Window
         viewModel.AnalysisSelectionChanged += (_, _) => UpdateAnalysisSelection();
         viewModel.TrackColorChanged += (_, _) => ElevationAnalysis?.RefreshStyle();
         var mapSettings = ((App)System.Windows.Application.Current).GlobalSettingsService;
+        ShowPlanningViaPoints.IsChecked = viewModel.Map.ShowPlanningViaPoints = mapSettings.Current.ShowPlanningViaPoints;
+        ShowPlanningViaPoints.Click += async (_, _) =>
+        {
+            var show = ShowPlanningViaPoints.IsChecked == true;
+            mapSettings.Current.ShowPlanningViaPoints = viewModel.Map.ShowPlanningViaPoints = show;
+            try { await Task.WhenAll(viewModel.RefreshPlanningPointsAsync(), mapSettings.SaveAsync()); }
+            catch (Exception error) { MessageBox.Show(this, error.Message, "显示途经点"); }
+        };
         var propertyDem = mapSettings.Current.Terrain3D?.TerrainDemDatabaseId;
         EventHandler refreshProperties = (_, _) => Dispatcher.Invoke(() =>
         {
@@ -158,6 +169,7 @@ public partial class MainWindow : Window
 
     private void OnProjectTreePreviewMouseUp(object sender, MouseButtonEventArgs e)
     {
+        EndProjectDrag();
         if (!_treeHorizontalDrag) return;
         Dispatcher.BeginInvoke(() => _treeHorizontalDrag = false, DispatcherPriority.Background);
     }
@@ -336,6 +348,36 @@ public partial class MainWindow : Window
     private void OnNavigationKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key is not (Key.Up or Key.Down or Key.Left or Key.Right or Key.Home or Key.End or Key.PageUp or Key.PageDown)) return;
+        if (e.Key is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.None &&
+            ProjectTree.SelectedItem is NavigationNode current && (current.IsTrack || current.IsMarker) &&
+            DataContext is MainViewModel vm)
+        {
+            e.Handled = true;
+            var step = e.Key == Key.Up ? -1 : 1;
+            NavigationNode? target;
+            if (current.IsMarker)
+            {
+                target = vm.AdjacentMarker(current, step);
+                if (target is null) return;
+                ProjectTree.UpdateLayout();
+            }
+            else
+            {
+                var rows = vm.VisibleSelectableNodes().Where(n => n.IsTrack).ToList();
+                var index = rows.IndexOf(current);
+                if (index < 0 || index + step < 0 || index + step >= rows.Count) return;
+                target = rows[index + step];
+                _ = vm.Map.PrioritizeTrackLayerAsync("project");
+            }
+            // Update the map's multi-selection filter as well as the tree's focused item.
+            vm.UpdateProjectItemSelection(target, ModifierKeys.None, focusOnMap: false);
+            var item = FindDescendant<TreeViewItem>(ProjectTree, i => ReferenceEquals(i.DataContext,target));
+            target.IsSelected = true;
+            item?.Focus();
+            item?.BringIntoView();
+            QueueNavigationSelection(vm,target,true);
+            return;
+        }
         _navigationKeyboardSelectionInProgress = true;
         Dispatcher.BeginInvoke(() => _navigationKeyboardSelectionInProgress = false, DispatcherPriority.Input);
     }
@@ -360,10 +402,20 @@ public partial class MainWindow : Window
         },DispatcherPriority.ContextIdle);
     }
 
+    private bool _openedFirstDaily;
+    private void OpenFirstDailyPanel()
+    {
+        if (!IsLoaded || _openedFirstDaily || BottomTabs.SelectedItem != GuideTab || !GuideTab.IsVisible) return;
+        _openedFirstDaily = true;
+        GuideWorkbench.ShowDaily();
+    }
+
     private void OnBottomTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!ReferenceEquals(e.Source, BottomTabs) || ElevationAnalysis is null) return;
         GuideWorkbench?.SelectProject((DataContext as MainViewModel)?.MapContextProject);
+        if (IsLoaded && BottomTabs.SelectedItem == GuideTab)
+            Dispatcher.BeginInvoke(OpenFirstDailyPanel, DispatcherPriority.Loaded);
         UpdateAnalysisSelection();
         ElevationAnalysis.SetAnalysisActive(IsAnalysisTabActive);
     }
@@ -427,6 +479,7 @@ public partial class MainWindow : Window
         _demDatabaseWindow = new DemDatabaseWindow(app.DemCatalog) { Owner = this };
         _demDatabaseWindow.DatabasesChanged += (_, _) =>
         {
+            if(DataContext is MainViewModel vm)_=vm.Map.ApplyGlobalMapLayersAsync(true);
             ElevationAnalysis.RefreshSources();
             if (DataContext is MainViewModel viewModel &&
                 ProjectTree.SelectedItem is NavigationNode selected)
@@ -446,12 +499,28 @@ public partial class MainWindow : Window
             if (node.IsEditableGeometry) _ = viewModel.Map.PrioritizeTrackLayerAsync("project");
             _navigationPointerSelection = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0 ? node : null;
             Dispatcher.BeginInvoke(() => _navigationPointerSelection = null, DispatcherPriority.Input);
+            if (Keyboard.Modifiers == ModifierKeys.None && e.ClickCount == 1 && (node.IsTrack || node.IsMarker))
+            {
+                _dragStart = node.Model;
+                _dragY = e.GetPosition(ProjectTree).Y;
+                _dragEnd = node.Model;
+            }
             viewModel.UpdateProjectItemSelection(node, Keyboard.Modifiers, focusOnMap: false);
             if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0)
                 QueueNavigationSelection(viewModel, node, true);
             if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) != 0)
                 e.Handled = true;
         }
+    }
+
+    private void OnTreeMarkerOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: NavigationNode { Model: HikingGuide.Core.Models.MapMarkerBase marker } } target) return;
+        e.Handled = true;
+        if (WeatherMap.CreateMarkerMenu(marker) is not { } menu) return;
+        menu.PlacementTarget = target;
+        menu.Placement = e.CursorLeft < 0 ? PlacementMode.Bottom : PlacementMode.MousePoint;
+        menu.IsOpen = true;
     }
 
     private void OnNavigationRightClick(object sender, MouseButtonEventArgs e)
@@ -520,17 +589,15 @@ public partial class MainWindow : Window
     internal void OpenMapManager(bool showThemes = false, Guid? configurationId = null)
     {
         if (DataContext is not MainViewModel viewModel || System.Windows.Application.Current is not App app) return;
-        var dialog = new MapSourceManagerWindow(app.GlobalSettingsService, app.MapSourceTestService, app.MapSourceTemplateService) { Owner = this };
-        if (showThemes) dialog.ShowCombinationThemes(configurationId);
-        if (dialog.ShowDialog() == true)
+        var dialog = OwnedWindows.OfType<MapSourceManagerWindow>().FirstOrDefault();
+        if (dialog is null)
         {
-            viewModel.Map.RefreshMapSources();
-            if (dialog.CurrentSourceId is Guid id)
-            {
-                var source = viewModel.Map.MapSources.FirstOrDefault(value => value.Id == id);
-                if (source is not null) viewModel.Map.SelectedMapSource = source;
-            }
+            dialog = new MapSourceManagerWindow(app.GlobalSettingsService, app.MapSourceTestService, app.MapSourceTemplateService) { Owner = this };
+            dialog.Show();
         }
+        else if (!dialog.IsVisible) return; // 正在地图上框选离线下载范围
+        if (showThemes) dialog.ShowCombinationThemes(configurationId);
+        dialog.RestoreManager();
     }
 
     private void OnTrackDisplaySettings(object sender,RoutedEventArgs e) =>
@@ -569,6 +636,13 @@ public partial class MainWindow : Window
     private async void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_closeApproved || DataContext is not MainViewModel viewModel) return;
+        if (OwnedWindows.OfType<MapSourceManagerWindow>().FirstOrDefault(w => w.HasActiveOperation) is { } manager)
+        {
+            e.Cancel = true;
+            manager.RestoreManager();
+            MessageBox.Show(manager, "地图任务正在进行，请等待完成或取消任务后再退出易行。", "地图管理");
+            return;
+        }
         e.Cancel = true;
         if (_closeInProgress) return;
         _closeInProgress = true;

@@ -6,15 +6,15 @@
 
 [下载安装包](https://github.com/gyleslee/EasyHiking/releases) · [操作说明](docs/易行徒步规划制作器-操作说明.md) · [反馈问题](https://github.com/gyleslee/EasyHiking/issues) · [源码编译](BUILDING.md)
 
-## 当前版本：V2.0.0
+## 当前版本：V2.1.0
 
-[下载 V2.0.0](https://github.com/gyleslee/EasyHiking/releases/tag/v2.0.0) · [查看版本更新](CHANGELOG.md)
+[下载 V2.1.0](https://github.com/gyleslee/EasyHiking/releases/tag/v2.1.0) · [查看版本更新](CHANGELOG.md)
 
-V2.0.0 增加 GOL 地图构建和离线规划、MAP 等离线地图挂载、地图主题与组合、搜索、OSM 徒步路线库及本地轨迹管理。
+支持 Mapterhorn、AWS Terrain Tiles 在线高程及离线下载，天气预报与攻略节点天气导出，基于可见轨迹的路由规划。轨迹路由仍在完善。
 
-安装包拆为普通Windows10/11 x64版与Windows11 ARM64专用兼容版。ARM版通过系统x64模拟运行，不是ARM原生构建，不支持Windows10 ARM；目标ARM虚拟机的实际运行仍待验证。
+安装包提供 Windows 10/11 x64 和 Windows 11 ARM64 兼容版。ARM64 版通过 Windows 的 x64 模拟运行。
 
-**后续版本暂不更新 Windows 7 支持。** 不再同步新功能或重新生成Windows7安装包，原V1.9.5兼容包及历史源码保留：[Windows7历史下载](https://github.com/gyleslee/EasyHiking/releases/tag/v1.9.5)。
+**后续版本暂不更新 Windows 7 支持。** [Windows 7 历史下载](https://github.com/gyleslee/EasyHiking/releases/tag/v1.9.5)。
 
 ## 主要作用
 
@@ -24,7 +24,7 @@ V2.0.0 增加 GOL 地图构建和离线规划、MAP 等离线地图挂载、地�
 
 ## 主要功能
 
-下表包含 V2.0.0 的功能。各版本的变化见[更新记录](CHANGELOG.md)。
+下表介绍主要功能。各版本的变化见[更新记录](CHANGELOG.md)。
 
 | 模块 | 功能 |
 |---|---|

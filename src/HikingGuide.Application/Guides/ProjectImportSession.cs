@@ -193,7 +193,12 @@ public sealed class ProjectImportService(GuideStructureService? guideService = n
             var oldExternal = p.ExternalMediaReferences.ToArray();
             try
             {
-                foreach (var track in plan.Tracks) p.AddTrack(track);
+                foreach (var track in plan.Tracks)
+                {
+                    // Only suppress synthetic map symbols. Source waypoints, including named endpoints, stay intact.
+                    track.Metadata[Maps.TrackEndpointGeoJsonBuilder.OriginalMarkersOnly] = "true";
+                    p.AddTrack(track);
+                }
                 foreach (var waypoint in plan.Waypoints) p.Waypoints.Add(waypoint);
                 foreach (var node in plan.GuideNodes) p.GuideNodes.Add(node);
                 foreach (var blob in plan.MediaBlobs) p.MediaBlobs.Add(blob);

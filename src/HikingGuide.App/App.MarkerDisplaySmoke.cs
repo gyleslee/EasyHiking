@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Text.Json;
@@ -28,6 +28,33 @@ public partial class App
             using var baseBitmap=new SkiaSharp.SKBitmap(256,256);using(var baseCanvas=new SkiaSharp.SKCanvas(baseBitmap))baseCanvas.Clear(new SkiaSharp.SKColor(229,234,217));using var baseImage=SkiaSharp.SKImage.FromBitmap(baseBitmap);using var basePng=baseImage.Encode(SkiaSharp.SKEncodedImageFormat.Png,90);var baseBytes=basePng.ToArray();
             var bridge=FavoritesPanel.Descendants<MapView>(owner).First().BridgeForAutomation!;bridge.TileFetchForTest=(_,_)=>Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(baseBytes)});
             GlobalSettingsService.Current.MapSources=[new(){Name="隔离测试底图",UrlTemplate="https://marker.invalid/{z}/{x}/{y}.png"}];GlobalSettingsService.Current.MapLayerStack=new(){BaseSourceId=GlobalSettingsService.Current.MapSources[0].Id};GlobalSettingsService.Current.OfflineTerrain=GlobalSettingsService.Current.OfflineTerrain with{ContoursVisible=false,HillshadeVisible=false};GlobalSettingsService.Current.OsmRoads.Enabled=false;GlobalSettingsService.Current.Terrain3D=new(){Enabled=false};
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_TEST_VISIBILITY") is { Length: > 0 } fixture)
+            {
+                var isolated = Path.Combine(folder, "visibility.hikeproj");
+                File.Copy(fixture, isolated, true);
+                await main.OpenForAutomationAsync(isolated);
+                await main.WaitForMapRefreshForAutomationAsync();
+                var sample = main.MapContextProject!;
+                var target = sample.Tracks.Single(t => t.Id == Guid.Parse(Environment.GetEnvironmentVariable("HIKINGGUIDE_TEST_TRACK_ID")!));
+                var row = main.NavigationNodes.Single(n => n.Model == sample).Children.Single(n => n.Model == target);
+                async Task<bool> HasLine() => (await JS($"window.hikingGuideT10Test.inspect().trackIds.includes('{target.Id:D}')")).GetBoolean();
+                checks["打开后隐藏当前轨迹"] = !row.IsMapVisible && !await HasLine();
+                row.IsMapVisible = true;
+                await Wait(HasLine,"勾选未显示");
+                await main.Map.BeginTrackEditAsync(target, Guid.NewGuid());
+                row.IsMapVisible = false;
+                await Wait(async () => !await HasLine(),"编辑目标无法隐藏");
+                checks["编辑目标取消勾选后隐藏"] = true;
+                await main.Map.RefreshVisibilityAsync();
+                var remaining = (await JS("window.hikingGuideT10Test.inspect().trackIds")).EnumerateArray().Select(x=>x.GetGuid()).Distinct().ToArray();
+                checks["仅显示其余勾选轨迹"] = remaining.Length > 0 && remaining.ToHashSet().SetEquals(sample.Tracks.Where(t=>MapLayerVisibility.IsTrackVisible(sample.Settings.Map,t.Id)).Select(t=>t.Id));
+                main.CopyProjectTrack(target, false);
+                checks["副本分配独立颜色"] = sample.Tracks.Select(t=>t.DisplayColor).Count(c=>c==sample.Tracks[sample.Tracks.IndexOf(target)+1].DisplayColor)==1 && sample.Tracks[sample.Tracks.IndexOf(target)+1].Name!.Contains("副本");
+                var ok = checks.Values.All(v=>v);
+                await File.WriteAllTextAsync(output, JsonSerializer.Serialize(new { Passed=ok, Checks=checks }));
+                owner.ApproveAutomationClose();
+                return ok;
+            }
             if(Environment.GetEnvironmentVariable("HIKINGGUIDE_MARKER_TEST_TRACK") is { Length: > 0 } trackPath)
             {
                 main.MarkerDownloaderForAutomation = null;
@@ -130,7 +157,9 @@ public partial class App
             checks["项目图片下一张居中高亮"] = true;
             viewer.NavigateForAutomation(-1);await Wait(()=>Task.FromResult(viewer.PhotoReadyForAutomation&&viewer.GroupTitleForAutomation.StartsWith(remote.Name!)),"未切回中间图片标注");
             var choice=FavoritesPanel.Descendants<ComboBox>(viewer).First();checks["图片下拉字号及垂直居中"]=choice.FontSize<=14&&choice.Height>=28&&choice.VerticalContentAlignment==System.Windows.VerticalAlignment.Center;
-            var zoom=viewer.ZoomForAutomation;viewer.ZoomForTest(1.25);checks["复用放大缩小旋转"]=viewer.ZoomForAutomation>zoom;viewer.RotateForTest(90);checks["旋转生效"]=viewer.RotationForAutomation==90;checks["查看器有另存为"]=FavoritesPanel.Descendants<Button>(viewer).Any(b=>b.Content?.ToString()=="另存为…");await CaptureT10ClientAsync(viewer,Path.Combine(folder,"marker-image-viewer.png"));viewer.Close();await Task.Delay(300);checks["查看后自动加入项目"]=main.MapContextProject!.MediaAttachments.Any(a=>a.OwnerId==remote.Id);
+            var zoom=viewer.ZoomForAutomation;viewer.ZoomForTest(1.25);checks["复用放大缩小旋转"]=viewer.ZoomForAutomation>zoom;viewer.RotateForTest(90);checks["旋转生效"]=viewer.RotationForAutomation==90;checks["查看器有另存为"]=FavoritesPanel.Descendants<Button>(viewer).Any(b=>b.Content?.ToString()=="另存为…");await CaptureT10ClientAsync(viewer,Path.Combine(folder,"marker-image-viewer.png"));viewer.Left=System.Windows.SystemParameters.WorkArea.Left+45;viewer.Top=System.Windows.SystemParameters.WorkArea.Top+52;
+            var expectedPosition=(viewer.Left,viewer.Top);
+            viewer.Close();await Task.Delay(300);checks["查看后自动加入项目"]=main.MapContextProject!.MediaAttachments.Any(a=>a.OwnerId==remote.Id);
             var decoded=await Task.Run(()=>FavoriteImageService.Decode(bytes));foreach(var ext in new[]{".jpg",".png"}){var encoded=await Task.Run(()=>ImageSaveService.Encode(decoded,ext));await File.WriteAllBytesAsync(Path.Combine(folder,"另存为测试"+ext),encoded);using var read=SkiaSharp.SKBitmap.Decode(encoded);checks[$"导出{ext}可解码"]=read.Width==320&&read.Height==220;}
             await JS("window.hikingGuideMarkerDisplayTest.closePopup();true");
             var imageA=new FavoriteImageViewItem("收藏图A",token=>Task.FromResult(decoded));var imageB=new FavoriteImageViewItem("收藏图B",token=>Task.FromResult(decoded));var favoriteViewer=new FavoriteImageViewerWindow([imageA,imageB]){Owner=owner};favoriteViewer.Show();await Wait(()=>Task.FromResult(favoriteViewer.PhotoReadyForAutomation),"收藏查看器未就绪");favoriteViewer.NavigateForAutomation(1);await Task.Delay(150);checks["收藏点仍按图片切换"]=favoriteViewer.Title.Contains("2/2")&&favoriteViewer.Title.Contains("收藏图B");favoriteViewer.Close();
@@ -155,6 +184,7 @@ public partial class App
                 "轨迹管理图片浏览器未打开");
             var trackViewer = Windows.OfType<FavoriteImageViewerWindow>().Single();
             await Task.Delay(500);
+            checks["项目和轨迹管理标注查看器共用上次关闭位置"]=Math.Abs(trackViewer.Left-expectedPosition.Left)<2 && Math.Abs(trackViewer.Top-expectedPosition.Top)<2;
             diagnostics.Add(new { LocalViewer = trackViewer.GroupTitleForAutomation, Expected = firstLocal.Id,
                 Map = await JS("window.hikingGuideMarkerDisplayTest.viewer()") });
             await Wait(() => ViewerCentered(firstLocal), "轨迹管理图片打开时未关闭弹窗并居中高亮");
@@ -170,6 +200,32 @@ public partial class App
                 "关闭轨迹管理图片浏览器后仍有高亮");
             await main.Map.SetLocalTrackPreviewAsync([], false);
             var dem=DemCatalog.Databases.First(d=>d.Status==HikingGuide.Infrastructure.Elevation.DemDatabaseStatus.Ready&&d.Name.Contains("Fathom",StringComparison.OrdinalIgnoreCase));GlobalSettingsService.Current.Terrain3D=new(){Enabled=true,TerrainDemDatabaseId=dem.Id,Exaggeration=1.5,DefaultPitch=55};await main.Map.ApplyGlobalMapLayersAsync(true);await Wait(async()=>(await JS("window.hikingGuide3DTest.inspect().effective")).GetBoolean(),"3D未就绪");await JS("window.hikingGuide3DTest.camera(55,120);true");await Task.Delay(1500);checks["3D标注图片仍显示"]=(await JS("window.hikingGuideMarkerDisplayTest.inspect().renderedThumbnails")).GetInt32()>0;await main.Map.CapturePreviewAsync(Path.Combine(folder,"markers-3d.png"));
+            var original = current.Tracks.First(t => t.Id == albumTrack.Id);
+            var beforeImages = current.MediaAttachments.Count;
+            main.CopyProjectTrack(original, true);
+            var duplicate = current.Tracks[1];
+            checks["复制轨迹与图片"] = current.Tracks.Count == 3 && current.MediaAttachments.Count > beforeImages &&
+                current.Waypoints.Count(w => w.AssociatedTrackId == duplicate.Id) == 4;
+            main.UndoCommand.Execute(null);
+            checks["撤销复制"] = current.Tracks.Count == 2 && current.MediaAttachments.Count == beforeImages;
+            main.RedoCommand.Execute(null);
+            checks["重做复制"] = current.Tracks.Count == 3 && current.Tracks[1].Id == duplicate.Id;
+            main.CopyProjectTrack(original, false);
+            checks["仅复制轨迹"] = current.Tracks.Count == 4 && current.Waypoints.All(w => w.AssociatedTrackId != current.Tracks[1].Id);
+            var root = main.NavigationNodes.First(n => n.Model == current);
+            root.IsExpanded = true;
+            var rows = root.Children.Where(n => n.IsTrack).ToArray();
+            checks["反向拖选轨迹"] = main.SelectDraggedRange(rows[3].Model!,rows[1]) &&
+                rows.Count(n => n.IsMultiSelected) == 3 && !rows[0].IsMultiSelected;
+            static IEnumerable<HikingGuide.App.ViewModels.NavigationNode> Expand(HikingGuide.App.ViewModels.NavigationNode row)
+            {
+                row.IsExpanded = true;
+                yield return row;
+                foreach (var child in row.Children.SelectMany(Expand)) yield return child;
+            }
+            var markerRows = Expand(rows[0]).Where(n => n.IsMarker).ToArray();
+            checks["拖选标注"] = markerRows.Length >= 3 && main.SelectDraggedRange(markerRows[0].Model!,markerRows[2]) &&
+                markerRows.Count(n => n.IsMultiSelected) == 3 && rows.All(n => !n.IsMultiSelected);
             var about=new AboutWindow(){Owner=owner};about.Show();await Task.Delay(150);await CaptureT10ClientAsync(about,Path.Combine(folder,"29-about.png"));about.Close();
             main.MarkerDownloaderForAutomation=null;
         }

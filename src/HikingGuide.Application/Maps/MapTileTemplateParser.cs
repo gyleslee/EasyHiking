@@ -45,5 +45,5 @@ public static partial class MapTileTemplateParser
     [GeneratedRegex(@"\Ahttps?://mt\{\$s\}\.google\.com(?=[:/?#]|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex GoogleMtHostRegex();
     [GeneratedRegex(@"^[a-zA-Z0-9_.~-]+$")] private static partial Regex TokenRegex();
     [GeneratedRegex(@"\{zoom\}", RegexOptions.IgnoreCase)] private static partial Regex ZoomRegex();
-    [GeneratedRegex(@"\{([zxy])\}", RegexOptions.IgnoreCase)] private static partial Regex TileRegex();
+    [GeneratedRegex(@"\{\$?([zxy])\}", RegexOptions.IgnoreCase)] private static partial Regex TileRegex();
 }

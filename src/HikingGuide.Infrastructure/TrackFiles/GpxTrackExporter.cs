@@ -116,16 +116,20 @@ public sealed class GpxTrackExporter : ITrackExporter
                     GpxNamespace + "trkpt",
                     new XAttribute("lat", FormatNumber(point.Latitude)),
                     new XAttribute("lon", FormatNumber(point.Longitude)));
-                XmlSupport.ApplyPreservedAttributes(pointElement, point.OriginalAttributes, "gpx:attribute:");
+                if (point.HasOriginalAttributes)
+                    XmlSupport.ApplyPreservedAttributes(pointElement, point.OriginalAttributes, "gpx:attribute:");
                 AddValue(pointElement, "ele", FormatNumber(point.IsCoordinateEdited ? null : point.SourceElevation));
                 AddValue(pointElement, "time", FormatTimestamp(point.Timestamp));
-                AddValue(pointElement, "name", Read(point.OriginalAttributes, "gpx:name"));
-                AddValue(pointElement, "cmt", Read(point.OriginalAttributes, "gpx:cmt"));
-                AddValue(pointElement, "desc", Read(point.OriginalAttributes, "gpx:desc"));
-                AddValue(pointElement, "src", Read(point.OriginalAttributes, "gpx:src"));
-                AddValue(pointElement, "sym", Read(point.OriginalAttributes, "gpx:sym"));
-                AddValue(pointElement, "type", Read(point.OriginalAttributes, "gpx:type"));
-                AddPreservedGpxContent(pointElement, point.OriginalAttributes);
+                if (point.HasOriginalAttributes)
+                {
+                    AddValue(pointElement, "name", Read(point.OriginalAttributes, "gpx:name"));
+                    AddValue(pointElement, "cmt", Read(point.OriginalAttributes, "gpx:cmt"));
+                    AddValue(pointElement, "desc", Read(point.OriginalAttributes, "gpx:desc"));
+                    AddValue(pointElement, "src", Read(point.OriginalAttributes, "gpx:src"));
+                    AddValue(pointElement, "sym", Read(point.OriginalAttributes, "gpx:sym"));
+                    AddValue(pointElement, "type", Read(point.OriginalAttributes, "gpx:type"));
+                    AddPreservedGpxContent(pointElement, point.OriginalAttributes);
+                }
                 segmentElement.Add(pointElement);
             }
 

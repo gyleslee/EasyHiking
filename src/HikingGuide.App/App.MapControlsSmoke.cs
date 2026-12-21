@@ -17,6 +17,44 @@ public partial class App
         var settings = GlobalSettingsService.Current;
         MapSourceDefinition Source(string name, MapSourceUsage usage) => new()
         { Name = name, Usage = usage, UrlTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png" };
+        window.OpenMapManager();
+        var manager = window.OwnedWindows.OfType<MapSourceManagerWindow>().Single();
+        await T10ManualLayoutAsync(manager);
+        var online = manager.SourcesGrid;
+        var servers = online.Columns[6];
+        var link = online.Columns[7];
+        checks["在线列可调整"] = online.CanUserResizeColumns && online.CanUserReorderColumns;
+        await CaptureT10ClientAsync(manager, Path.Combine(Path.GetDirectoryName(output)!, "online-default.png"));
+        servers.Width = 92;
+        link.Width = 185;
+        online.UpdateLayout();
+        var grip = FavoritesPanel.Descendants<System.Windows.Controls.Primitives.Thumb>(online)
+            .First(t => t.Name == "PART_RightHeaderGripper");
+        grip.RaiseEvent(new System.Windows.Controls.Primitives.DragCompletedEventArgs(1,0,false)
+            { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragCompletedEvent });
+        link.DisplayIndex = 2;
+        typeof(DataGrid).GetMethod("OnColumnReordered", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+            .Invoke(online, [new DataGridColumnEventArgs(link)]);
+        await GlobalSettingsService.SaveAsync();
+        var restored = new MapSourceManagerWindow(GlobalSettingsService,MapSourceTestService,MapSourceTemplateService){Owner=window};
+        restored.Show();
+        await T10ManualLayoutAsync(restored);
+        checks["服务器与图源链接独立恢复宽度和顺序"] = restored.SourcesGrid.Columns[6].Width.Value == 92 &&
+            restored.SourcesGrid.Columns[7].Width.Value == 185 && restored.SourcesGrid.Columns[7].DisplayIndex == 2;
+        restored.Close();
+        manager.LibraryTabs.SelectedItem = ((FrameworkElement)manager.PbfPanel.Parent);
+        var complete = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var job = manager.PbfPanel.RunAsync((_, token) => complete.Task.WaitAsync(token));
+        manager.WindowState = WindowState.Minimized;
+        await Dispatcher.InvokeAsync(() => window.Activate());
+        checks["最小化不阻塞主窗口"] = window.IsEnabled && manager.HasActiveOperation;
+        complete.SetResult("后台任务完成");
+        await job;
+        checks["最小化期间任务完成"] = manager.WindowState == WindowState.Minimized && manager.PbfPanel.Status.Text == "后台任务完成";
+        window.OpenMapManager();
+        checks["恢复原地图管理窗口"] = window.OwnedWindows.OfType<MapSourceManagerWindow>().Single() == manager &&
+            manager.WindowState != WindowState.Minimized && manager.PbfPanel.IsVisible;
+        manager.Close();
         var originalBase = settings.MapLayerStack!.BaseSourceId;
         var baseOnly = Source("底图专用示例", MapSourceUsage.Base);
         var overlayOnly = Source("叠加图源示例", MapSourceUsage.Overlay);

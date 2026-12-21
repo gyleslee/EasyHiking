@@ -88,7 +88,9 @@
                                     <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
                                         <MenuItem Header="复制为收藏点" Click="OnCopyFavorite"/>
                                         <MenuItem Header="复制经纬度" Click="OnCopyCoordinate"/>
-                                        <MenuItem Header="在此添加 GPX 航点" Click="OnAddWaypoint"/>
+                                        <MenuItem Header="复制为标注点" Click="OnAddWaypoint"/>
+                                        <MenuItem Header="查询此处天气" Click="OnPlaceWeather"/>
+                                        <MenuItem Header="加入天气关注" Click="OnPlaceWeather" Tag="favorite"/>
                                     </ContextMenu>
                                 </Button.ContextMenu>
                                 <StackPanel>

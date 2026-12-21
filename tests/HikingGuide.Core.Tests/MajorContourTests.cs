@@ -16,7 +16,7 @@ public sealed class MajorContourTests
         Assert.Equal(2*TerrainTileMath.NormalContourStrokeWidth,TerrainTileMath.ContourStrokeWidth(150,true,50));
         Assert.Equal(TerrainTileMath.NormalContourStrokeWidth,TerrainTileMath.ContourStrokeWidth(150,false,50));
         Assert.Equal(TerrainTileMath.NormalContourStrokeWidth,TerrainTileMath.ContourStrokeWidth(140,true,50));
-        Assert.Equal(100,TerrainTileMath.ContourInterval(13));Assert.Equal(100,TerrainTileMath.ContourInterval(14));Assert.Equal(10,TerrainTileMath.ContourInterval(15));
+        Assert.Equal(50,TerrainTileMath.ContourInterval(13));Assert.Equal(10,TerrainTileMath.ContourInterval(14));Assert.Equal(10,TerrainTileMath.ContourInterval(15));
         Assert.False((s with{MajorContourIntervalMeters=0}).IsValid);
     }
 }

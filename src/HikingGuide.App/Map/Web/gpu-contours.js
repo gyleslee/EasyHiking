@@ -96,7 +96,7 @@ out vec2 v_uv;
 void main(){v_uv=a_pos;gl_Position=u_matrix*vec4(a_pos,0.0,1.0);}`;
 const terrainMatrix=new Float32Array([2,0,0,0, 0,-2,0,0, 0,0,1,0, -1,1,0,1]);
 const empty=()=>({type:'FeatureCollection',features:[]});
-export function contourInterval(zoom){return zoom<13?0:zoom<15?100:10;}
+export function contourInterval(zoom){return contourIntervals(zoom)[0];}
 export function parentTile(tile,maxZoom){
  const z=Math.min(tile.z,maxZoom),scale=2**(tile.z-z),n=2**z;
  const x=Math.floor(tile.x/scale),y=Math.floor(tile.y/scale);
@@ -173,7 +173,8 @@ export class GpuContourLayer {
   if(changed)this.invalidate();this.schedule();
  }
  active(){return !!this.config.contours&&!!this.identity&&this.config.contourOpacity!==0&&contourInterval(this.map.getZoom())>0&&!this.disabled;}
- intervalForView(){return this.map.getZoom()<15?(this.config.lowInterval??100):(this.config.highInterval??10);}
+ viewIntervals(){const c=this.config;return contourIntervals(this.map.getZoom(),c.lowInterval,c.highInterval,c.middleInterval);}
+ intervalForView(){return this.viewIntervals()[0];}
  invalidate(){this.terrainTileRevision++;this.map.triggerRepaint();}
  schedule(){
   clearTimeout(this.timer);this.timer=setTimeout(()=>this.updateVisible(),60);
@@ -222,6 +223,13 @@ export class GpuContourLayer {
  cancel(){for(const c of this.pending.values())c.abort();this.pending.clear();this.queue.clear();}
  trim(){
   const keep=new Set((this.visible||[]).map(t=>this.keyFor(t)));
+  if(!this.map.getTerrain?.()){
+   // Retain CPU samples for quick return, but release cold offscreen GPU copies.
+   let spare=8;
+   for(const [key,tile] of [...this.tiles].sort((a,b)=>b[1].used-a[1].used)){
+    if(!keep.has(key)&&tile.texture&&spare--<=0){this.gl.deleteTexture(tile.texture);tile.texture=null;}
+   }
+  }
   const candidates=[...this.tiles].sort((a,b)=>(keep.has(a[0])-keep.has(b[0]))||a[1].used-b[1].used);
   while(this.tiles.size>this.maxTiles){const [key,tile]=candidates.shift();if(tile.texture)this.gl.deleteTexture(tile.texture);this.tiles.delete(key);}
  }
@@ -247,7 +255,7 @@ export class GpuContourLayer {
   gl.bindTexture(gl.TEXTURE_2D,this.texture(tile));gl.uniform1i(u.dem,0);
   gl.uniform2fv(u.uvOrigin,origin);gl.uniform1f(u.uvScale,scale);gl.uniformMatrix4fv(u.matrix,false,matrix);
   gl.uniform1f(u.interval,this.intervalForView());gl.uniform1f(u.major,c.majorEnabled===false?0:c.majorInterval??50);
-  const center=this.map.getCenter(),intervals=contourIntervals(this.map.getZoom(),c.lowInterval??100,c.highInterval??10),p=groundProfile(this.map.getZoom(),center.lat);
+  const center=this.map.getCenter(),intervals=this.viewIntervals(),p=groundProfile(this.map.getZoom(),center.lat);
   gl.uniform2f(u.distanceIntervals,intervals[1],intervals[2]);gl.uniform4f(u.depthBreaks,p.nearStart,p.nearEnd,p.farStart,p.farEnd);
   gl.uniform2fv(u.groundFocus,mercatorPoint(center.lng,center.lat));gl.uniform3fv(u.tileWorld,tileWorld);gl.uniform1f(u.worldMeters,40075016.68557849*Math.cos(center.lat*Math.PI/180));gl.uniform1f(u.detailStrength,terrain?detailStrength(this.map.getPitch()):0);
   gl.uniform1i(u.smooth,c.smooth===false?0:1);
@@ -284,19 +292,19 @@ export class GpuContourLayer {
  distanceAt(longitude,latitude,height){
   const terrain=!!this.map.getTerrain(),pitch=terrain?this.map.getPitch():0;
   const center=this.map.getCenter(),relative=groundDistance(longitude,latitude,center.lng,center.lat);
-  const weights=distanceWeights(relative,pitch,groundProfile(this.map.getZoom(),center.lat)),intervals=contourIntervals(this.map.getZoom(),this.config.lowInterval??100,this.config.highInterval??10);
+  const weights=distanceWeights(relative,pitch,groundProfile(this.map.getZoom(),center.lat)),intervals=this.viewIntervals();
   return {relative,weights,interval:labelInterval(intervals,weights),band:weights[2]>.12?2:weights[1]>.12?1:0};
  }
  labels(){
   // Bounded point-only search: no contour lines, connectivity, vector tiles or GPU readback.
   if(this.map.isMoving())return;
   if(!this.active())return;
-  const candidates=[],features=[],canvas=document.createElement('canvas');
+  const candidates=[],features=[];
   const sample=this.config.smooth===false?bilinearHeight:smoothHeight;
   if(!this.map.getSource('dem-contour-labels'))this.map.addSource('dem-contour-labels',{type:'geojson',data:empty()});
   if(!this.map.getLayer('dem-contour-labels')){
    const order=this.map.getLayersOrder(), before=order[order.indexOf(this.id)+1];
-   this.map.addLayer({id:'dem-contour-labels',source:'dem-contour-labels',type:'symbol',minzoom:13,
+   this.map.addLayer({id:'dem-contour-labels',source:'dem-contour-labels',type:'symbol',minzoom:11,
     layout:{'icon-image':['get','image'],'icon-pitch-alignment':'viewport','icon-rotation-alignment':'viewport','icon-padding':12},paint:{'icon-opacity':this.config.contourOpacity??1}},before);
   }
   const opacity=this.config.contourOpacity??1;
@@ -332,7 +340,11 @@ export class GpuContourLayer {
     const labelColor=this.config.majorEnabled!==false&&Math.abs(level/major-Math.round(level/major))<1e-8?(this.config.majorColor||color):color;
     const image=`gpu-contour-label-slot-${features.length}`,signature=`${level}/${labelColor}`;
     if(!this.map.hasImage(image)||this.labelSignatures.get(image)!==signature){
-     const ctx=canvas.getContext('2d');canvas.width=100;canvas.height=32;ctx.font='22px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=5;ctx.strokeStyle='white';ctx.strokeText(String(level),50,16);ctx.fillStyle=labelColor;ctx.fillText(String(level),50,16);
+     if(!this.labelContext){
+      const canvas=document.createElement('canvas');canvas.width=100;canvas.height=32;
+      this.labelContext=canvas.getContext('2d',{willReadFrequently:true});
+     }
+     const ctx=this.labelContext;ctx.clearRect(0,0,100,32);ctx.font='22px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.lineJoin='round';ctx.lineWidth=5;ctx.strokeStyle='white';ctx.strokeText(String(level),50,16);ctx.fillStyle=labelColor;ctx.fillText(String(level),50,16);
      const data=ctx.getImageData(0,0,100,32);if(this.map.hasImage(image))this.map.updateImage(image,data);else this.map.addImage(image,data,{pixelRatio:2});this.labelImages.add(image);this.labelSignatures.set(image,signature);
     }
     if(this.map.hasImage(image)){features.push({type:'Feature',geometry:{type:'Point',coordinates:[lon,lat]},properties:{image,elevation:level,band,major:Math.abs(level/major-Math.round(level/major))<1e-8}});this.labelBands[band]++;}
@@ -345,7 +357,7 @@ export class GpuContourLayer {
  onRemove(){clearTimeout(this.timer);this.cancel();this.releaseTiles();const gl=this.gl;if(!gl.isContextLost()){if(this.program)gl.deleteProgram(this.program);if(this.vao)gl.deleteVertexArray(this.vao);if(this.buffer)gl.deleteBuffer(this.buffer);}
   this.map.getSource('dem-contour-labels')?.setData(empty());this.labelCount=0;this.program=null;this.vao=null;this.buffer=null;
   this.map.off('moveend',this.moved);this.map.off('zoom',this.moved);this.map.off('style.load',this.moved);this.map.getCanvas().removeEventListener('webglcontextlost',this.contextLost);this.map.getCanvas().removeEventListener('webglcontextrestored',this.contextRestored);
-  for(const image of this.labelImages)if(this.map.hasImage(image))this.map.removeImage(image);this.labelImages.clear();
+  for(const image of this.labelImages)if(this.map.hasImage(image))this.map.removeImage(image);this.labelImages.clear();this.labelContext=null;
  }
- inspect(){return{active:this.active(),smooth:this.config.smooth!==false,identity:this.identity?.startsWith('data:')?'synthetic-data':this.identity,tiles:this.tiles.size,pending:this.pending.size,queued:this.queue.size,compiles:this.compiles,draws2D:this.draws2D,draws3D:this.draws3D,labels:this.labelCount||0,labelCandidates:this.labelCandidateCount||0,labelLimit:this.labelLimit||0,labelBands:this.labelBands||[0,0,0],distanceIntervals:contourIntervals(this.map.getZoom(),this.config.lowInterval??100,this.config.highInterval??10),groundRange:groundProfile(this.map.getZoom(),this.map.getCenter().lat),requests:this.requestCount,failures:this.failures,gpuBytes:[...this.tiles.values()].filter(t=>t.texture).length*surfaceSize*surfaceSize*4,cpuBytes:this.tiles.size*surfaceSize*surfaceSize*4,revision:this.terrainTileRevision};}
+ inspect(){return{active:this.active(),smooth:this.config.smooth!==false,identity:this.identity?.startsWith('data:')?'synthetic-data':this.identity,tiles:this.tiles.size,pending:this.pending.size,queued:this.queue.size,compiles:this.compiles,draws2D:this.draws2D,draws3D:this.draws3D,labels:this.labelCount||0,labelCandidates:this.labelCandidateCount||0,labelLimit:this.labelLimit||0,labelBands:this.labelBands||[0,0,0],distanceIntervals:this.viewIntervals(),groundRange:groundProfile(this.map.getZoom(),this.map.getCenter().lat),requests:this.requestCount,failures:this.failures,gpuBytes:[...this.tiles.values()].filter(t=>t.texture).length*surfaceSize*surfaceSize*4,cpuBytes:this.tiles.size*surfaceSize*surfaceSize*4,revision:this.terrainTileRevision};}
 }

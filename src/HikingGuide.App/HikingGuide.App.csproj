@@ -12,7 +12,11 @@
     <!-- ScottPlot.WPF 的 SkiaSharp.Views.WPF 传递包只声明 .NET Framework；WPF 运行时需单独验证。 -->
     <NoWarn>$(NoWarn);NU1701</NoWarn>
   </PropertyGroup>
+<ItemGroup Condition="'$(EnableNearbyTracks)' != 'true'">
+    <Compile Remove="NearbyTracks.cs" />
+  </ItemGroup>
   <ItemGroup>
+    <Compile Remove="NearbyTracks.cs" />
     <Resource Include="Assets\AppLogo.png" />
     <ProjectReference Include="..\HikingGuide.Application\HikingGuide.Application.csproj" />
     <ProjectReference Include="..\HikingGuide.Infrastructure\HikingGuide.Infrastructure.csproj" />

@@ -16,7 +16,7 @@ public sealed class BatchMarkerEdit
         if (markers.Count == 0 || markers.Select(m => m.Id).Distinct().Count() != markers.Count)
             throw new InvalidOperationException("请选择不同的普通标注点或攻略节点。");
         if (!patch.ApplyName && !patch.ApplyDescription && !patch.ApplyType && !patch.ApplyGuideState && !patch.ApplyTrack)
-            throw new InvalidOperationException("请勾选至少一个需要修改的字段。");
+            throw new InvalidOperationException("请至少修改一个字段。");
         if (patch.ApplyType && patch.Type == WaypointType.Custom && string.IsNullOrWhiteSpace(patch.CustomTypeName))
             throw new InvalidOperationException("请填写自定义类型名称。");
         if (markers.Any(m => m switch { Waypoint w => !project.Waypoints.Contains(w), GuideNode n => !project.GuideNodes.Contains(n), _ => true }))
@@ -46,14 +46,14 @@ public sealed class BatchMarkerEditPlan
     private readonly Guid? _mainTrackId;
     public int FarCount(double threshold) => _promote?.FarCount(threshold) ?? 0;
     private readonly (MapMarkerBase Marker, string? Name, string? Description, WaypointType Type, string? Custom)[] _before;
-    private readonly (Waypoint Point, Guid? Owner)[] _owners;
+    private readonly (Waypoint Point, Guid? Owner, TrackPosition? Position)[] _owners;
     internal BatchMarkerEditPlan(HikingProject project, IReadOnlyList<MapMarkerBase> markers, MarkerFieldPatch patch,
         BatchWaypointGuideConversionPlan? promote, BatchGuideWaypointConversionPlan? demote)
     {
         _project = project; _patch = patch;
         _promote = promote; _demote = demote; _mainTrackId = project.MainGuideTrackId;
         _before = markers.Select(m => (m, m.Name, m.Description, m.Type, m.CustomTypeName)).ToArray();
-        _owners = markers.OfType<Waypoint>().Select(w => (w, w.AssociatedTrackId)).ToArray();
+        _owners = markers.OfType<Waypoint>().Select(w => (w, w.AssociatedTrackId,w.PreferredTrackPosition)).ToArray();
     }
     public void Apply() => _project.ExecuteAtomicUpdate(p =>
     {
@@ -68,7 +68,7 @@ public sealed class BatchMarkerEditPlan
             if (_patch.ApplyDescription) item.Marker.Description = _patch.Description;
             if (_patch.ApplyType) { item.Marker.Type = _patch.Type; item.Marker.CustomTypeName = _patch.Type == WaypointType.Custom ? _patch.CustomTypeName : null; }
         }
-        if (_patch.ApplyTrack) foreach (var item in _owners) item.Point.AssociatedTrackId = _patch.TrackId;
+        if (_patch.ApplyTrack) foreach (var item in _owners) { if(item.Point.AssociatedTrackId!=_patch.TrackId)item.Point.PreferredTrackPosition=null; item.Point.AssociatedTrackId = _patch.TrackId; }
         p.MarkDirty();
     });
     public void Undo() => _project.ExecuteAtomicUpdate(p =>
@@ -79,7 +79,7 @@ public sealed class BatchMarkerEditPlan
             if (_patch.ApplyDescription) item.Marker.Description = item.Description;
             if (_patch.ApplyType) { item.Marker.Type = item.Type; item.Marker.CustomTypeName = item.Custom; }
         }
-        if (_patch.ApplyTrack) foreach (var item in _owners) item.Point.AssociatedTrackId = item.Owner;
+        if (_patch.ApplyTrack) foreach (var item in _owners) { item.Point.AssociatedTrackId = item.Owner; item.Point.PreferredTrackPosition=item.Position; }
         _demote?.Undo(); _promote?.Undo();
         p.MarkDirty();
     });

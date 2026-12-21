@@ -179,7 +179,7 @@ internal sealed class LocalTrackIndex(ITrackFileService files, string cachePath)
         finally { File.Delete(temp); }
     }
 
-    private static async Task<TrackIndexStats> DescribeAsync(TrackImportResult file, CancellationToken token)
+    internal static async Task<TrackIndexStats> DescribeAsync(TrackImportResult file, CancellationToken token)
     {
         var tracks = file.Tracks;
         var segments = tracks.SelectMany(track => track.Segments).ToArray();

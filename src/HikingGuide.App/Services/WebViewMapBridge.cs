@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using HikingGuide.Application.Logging;
 using HikingGuide.Application.Maps;
 using HikingGuide.Core.Models;
@@ -9,13 +9,21 @@ namespace HikingGuide.App.Services;
 
 public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService log, string webRoot) : IMapBridge, IMediaMapBridge
 {
+    // Both maps share a WebView2 profile and must use identical browser options.
+    internal static Task<CoreWebView2Environment> CreateMapEnvironmentAsync(string userData) =>
+        CoreWebView2Environment.CreateAsync(null, userData, new CoreWebView2EnvironmentOptions
+        {
+            AdditionalBrowserArguments = "--js-flags=--optimize-for-size"
+        });
+
     private readonly Dictionary<string, byte[]> _mediaThumbnails = new(StringComparer.Ordinal);
     private MapSourceDefinition? _activeSource;
     private string? _activeTileHost;
     private readonly MapTileRequestRegistry _tileRequests=new();
     private readonly System.Net.Http.HttpClient _tileClient=HikingGuide.Infrastructure.Maps.MapTileHttpTransport.CreateClient();
     private readonly Dictionary<string,CancellationTokenSource> _tileProfiles=new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _baseTileGate=new(6,6);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,(DateTimeOffset Until,System.Net.HttpStatusCode Status)> _tileBackoff=new();
+    private readonly SemaphoreSlim _baseTileGate=new(4,4);
     private readonly SemaphoreSlim _overlayTileGate=new(2,2);
     private TaskCompletionSource<HikingGuide.Core.Maps.OfflineMapRegion?>? _offlineSelection;
     public async Task<HikingGuide.Core.Maps.OfflineMapRegion?> SelectOfflineRegionAsync(CancellationToken token=default)
@@ -47,7 +55,7 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
             hillshade=shade.GetProperty("hillshade").GetBoolean(),opacity=settings.HillshadeOpacity,
             contours=settings.ContoursVisible,surface,color=settings.ContourColor,contourOpacity=settings.ContourOpacity,
             majorEnabled=settings.MajorContoursEnabled,majorInterval=settings.MajorContourIntervalMeters,
-            lowInterval=settings.LowContourIntervalMeters,highInterval=settings.HighContourIntervalMeters,smooth=settings.SmoothContours,
+            lowInterval=settings.LowContourIntervalMeters,middleInterval=settings.MiddleContourIntervalMeters,highInterval=settings.HighContourIntervalMeters,smooth=settings.SmoothContours,
             lineWidth=settings.ContourLineWidth,majorLineWidth=settings.MajorContourLineWidth,majorColor=settings.MajorContourColor??settings.ContourColor};
     }
     internal object ConfigureGpuContourProbe(OfflineTerrainSettings settings)=>
@@ -72,7 +80,7 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
         var registered=_tileRequests.Register(slots);
         var active=registered.SelectMany(s=>s.Templates).Select(t=>new Uri(t).AbsolutePath.Split('/')[1]).ToHashSet(StringComparer.Ordinal);
         foreach(var key in _tileProfiles.Keys.Where(k=>!active.Contains(k)).ToArray())
-        {var old=_tileProfiles[key];_tileProfiles.Remove(key);old.Cancel();old.Dispose();}
+        {var old=_tileProfiles[key];_tileProfiles.Remove(key);_tileBackoff.TryRemove(key,out _);old.Cancel();old.Dispose();}
         foreach(var key in active)if(!_tileProfiles.ContainsKey(key))_tileProfiles.Add(key,new());
         return registered;
     }
@@ -97,7 +105,7 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
                 : Path.GetFullPath(configuredRoot);
             var userData = Path.Combine(applicationRoot, "WebView2");
             Directory.CreateDirectory(userData);
-            var environment = await CoreWebView2Environment.CreateAsync(null, userData);
+            var environment = await WebViewMapBridge.CreateMapEnvironmentAsync(userData);
             await webView.EnsureCoreWebView2Async(environment);
             cancellationToken.ThrowIfCancellationRequested();
             webView.CoreWebView2.Settings.AreDevToolsEnabled = false;
@@ -461,7 +469,16 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
                     var gate=baseRequest?_baseTileGate:_overlayTileGate;
                     await gate.WaitAsync(timeout.Token).ConfigureAwait(false);
                     try {
+                    if (_tileBackoff.TryGetValue(profileKey,out var pause) && pause.Until > DateTimeOffset.UtcNow)
+                        throw new System.Net.Http.HttpRequestException("图源暂时拒绝请求",null,pause.Status);
                     using var response=await (TileFetchForTest is {} testFetch?testFetch(message,timeout.Token):HikingGuide.Infrastructure.Maps.MapTileHttpTransport.SendAsync(_tileClient,message,timeout.Token)).ConfigureAwait(false);
+                    if (response.StatusCode == System.Net.HttpStatusCode.TooManyRequests || (response.StatusCode == System.Net.HttpStatusCode.Forbidden && response.Headers.RetryAfter != null))
+                    {
+                        var retry = response.Headers.RetryAfter;
+                        var until = retry?.Date ?? DateTimeOffset.UtcNow.Add(retry?.Delta ?? TimeSpan.FromSeconds(30));
+                        _tileBackoff.AddOrUpdate(profileKey,(until,response.StatusCode),
+                            (_,old) => old.Until > until ? old : (until,response.StatusCode));
+                    }
                     if(!response.IsSuccessStatusCode)throw new System.Net.Http.HttpRequestException("瓦片下载失败",null,response.StatusCode);
                     await using var input=await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);using var output=new MemoryStream();var buffer=new byte[65536];
                     while(true){var count=await input.ReadAsync(buffer,timeout.Token).ConfigureAwait(false);if(count==0)break;if(output.Length+count>8*1024*1024)throw new InvalidDataException("瓦片超过大小限制。");await output.WriteAsync(buffer.AsMemory(0,count),timeout.Token).ConfigureAwait(false);}
@@ -482,7 +499,7 @@ public sealed partial class WebViewMapBridge(WebView2 webView, ILoggingService l
                     if(request.Options.TryGetValue(MapTileRequestRegistry.OfflineRequestKey,out var lookup))
                         offline=await library.ReadTileAsync(lookup.Fingerprint,new(lookup.Zoom,lookup.X,lookup.Y),timeout.Token).ConfigureAwait(false);
                     return offline is not null?new HikingGuide.Infrastructure.Maps.CachedMapTile(offline.Bytes,offline.ContentType,DateTimeOffset.MaxValue):await (request.Options.TryGetValue(MapTileRequestRegistry.ReprojectionRequestKey,out var correction)
-                        ?_reprojection.GetAsync(correction,Download,timeout.Token)
+                        ?_reprojection.GetAsync(correction,Download,timeout.Token,allowPartial:true)
                         :hasCache?_tileCache.GetAsync(info!.SourceId,info.Key,info.CapacityBytes,Fetch):Fetch()).ConfigureAwait(false);
                 });
                 var age=Math.Max(0,Math.Min(300,(int)(tile.ExpiresAt-DateTimeOffset.UtcNow).TotalSeconds));

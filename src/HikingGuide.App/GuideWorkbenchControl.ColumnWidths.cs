@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using System.Windows.Controls.Primitives;
@@ -16,6 +17,55 @@ public sealed partial class GuideWorkbenchControl
     private Task _columnWidthSaveTask = Task.CompletedTask;
     private readonly HashSet<DataGridColumn> _autoFitPending = [];
     private bool _autoFitQueued;
+
+    private static bool FixedGuideColumn(DataGridColumn column) =>
+        column.SortMemberPath is "Index" or "GuideNodeName" or "Elevation" or "RoadCondition";
+
+    private void FitGuideHeaders()
+    {
+        if (_snapshot is null) return;
+        var rows=_table.Items.OfType<Row>().ToArray();
+        var settings=Host.GlobalSettingsService.Current.GuideTableColumnWidths;
+        var typeface=new System.Windows.Media.Typeface(_table.FontFamily,_table.FontStyle,_table.FontWeight,_table.FontStretch);
+        double dpi=System.Windows.Media.VisualTreeHelper.GetDpi(_table).PixelsPerDip;
+        var widths=new Dictionary<string,double>();
+        double Measure(string text)
+        {
+            if(!widths.TryGetValue(text,out var width))
+                widths[text]=width=new System.Windows.Media.FormattedText(text,System.Globalization.CultureInfo.CurrentCulture,
+                    _table.FlowDirection,typeface,_table.FontSize,System.Windows.Media.Brushes.Black,dpi).WidthIncludingTrailingWhitespace;
+            return width;
+        }
+        _restoringColumnWidths=true;
+        try
+        {
+            foreach(var column in _table.Columns)
+            {
+                if(FixedGuideColumn(column)||column.Visibility!=Visibility.Visible)continue;
+                var key=column.SortMemberPath;
+                var widthKey="Balanced:"+_columnWidthKeys[column];
+                if (settings.TryGetValue(widthKey,out var manual) ||
+                    (widthKey.StartsWith("Balanced:NodeWeather:") && DefaultGuideWidths.TryGetValue(widthKey,out manual)))
+                {
+                    column.Width=Math.Clamp(manual,column.MinWidth,column.MaxWidth);
+                    continue;
+                }
+                string title=column.Header.ToString()??"";
+                double data=rows.SelectMany(r=>r[key].Split('\n')).Select(Measure).DefaultIfEmpty().Max();
+                if(column is DataGridTemplateColumn)
+                    data=key.StartsWith("Plan:")?data+6:Math.Max(data,Measure("不确定")+20);
+                double header=Measure(title);
+                // Measure possible breaks only. WPF wraps the unchanged title at the actual cell edge.
+                if(header>data)
+                    header=System.Globalization.StringInfo.ParseCombiningCharacters(title).Skip(1)
+                        .Where(i=>!(char.IsAsciiLetterOrDigit(title[i-1])&&char.IsAsciiLetterOrDigit(title[i])))
+                        .Select(i=>Math.Max(Measure(title[..i].TrimEnd()),Measure(title[i..].TrimStart())))
+                        .DefaultIfEmpty(header).Min();
+                column.Width=Math.Clamp(Math.Ceiling(Math.Max(data,header)+12),column.MinWidth,column.MaxWidth);
+            }
+        }
+        finally{_restoringColumnWidths=false;}
+    }
 
     private void ObserveAutoFit(DataGrid grid)
     {
@@ -68,7 +118,7 @@ public sealed partial class GuideWorkbenchControl
         try
         {
             foreach (var (column, key) in _columnWidthKeys)
-                if (Host.GlobalSettingsService.Current.GuideTableColumnWidths.TryGetValue(key, out var width))
+                if ((!_table.Columns.Contains(column) || FixedGuideColumn(column)) && Host.GlobalSettingsService.Current.GuideTableColumnWidths.TryGetValue(key, out var width))
                     column.Width = Math.Max(column.MinWidth, width);
         }
         finally { _restoringColumnWidths = false; }
@@ -82,6 +132,7 @@ public sealed partial class GuideWorkbenchControl
         var width = column.Width.Value;
         if (!double.IsFinite(width) || width < 20 || width > 4000) return;
         var settings = Host.GlobalSettingsService.Current;
+        if (_table.Columns.Contains(column) && !FixedGuideColumn(column)) key="Balanced:"+key;
         if (settings.GuideTableColumnWidths.TryGetValue(key, out var old) && Math.Abs(old - width) < .1) return;
         // 替换字典而不是原地修改，避免后台设置序列化枚举时发生竞争。
         settings.GuideTableColumnWidths = new(settings.GuideTableColumnWidths, StringComparer.Ordinal) { [key] = width };

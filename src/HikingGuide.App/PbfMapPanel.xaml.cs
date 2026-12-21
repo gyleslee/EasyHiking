@@ -331,7 +331,7 @@ public partial class PbfMapPanel : UserControl
 
     private void Cancel(object sender, RoutedEventArgs e) => CancelCurrent();
 
-    private async Task RunAsync(Func<IProgress<GeoDeskProgress>, CancellationToken, Task<string>> work)
+    internal async Task RunAsync(Func<IProgress<GeoDeskProgress>, CancellationToken, Task<string>> work)
     {
         if (IsBusy) return;
         using var operation = new CancellationTokenSource();

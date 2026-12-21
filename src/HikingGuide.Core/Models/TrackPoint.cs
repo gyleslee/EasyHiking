@@ -30,7 +30,26 @@ public sealed class TrackPoint
     /// <summary>沿整条轨迹方向距起点的累计距离，单位：米。</summary>
     public double DistanceFromStart { get; set; }
 
-    public Dictionary<string, string?> OriginalAttributes { get; set; } = [];
+    // Most points only contain coordinates, elevation and time. Keep mutable metadata local to each point.
+    private Dictionary<string, string?>? _attributes;
+
+    [JsonIgnore, System.Diagnostics.CodeAnalysis.AllowNull]
+    public Dictionary<string, string?> OriginalAttributes
+    {
+        get => _attributes ??= [];
+        set => _attributes = value;
+    }
+
+    [JsonIgnore]
+    public bool HasOriginalAttributes => _attributes is { Count: > 0 };
+
+    // Avoid materializing an empty dictionary during save or retaining one from older archives.
+    [JsonInclude, JsonPropertyName("originalAttributes"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    private Dictionary<string, string?>? SerializedAttributes
+    {
+        get => HasOriginalAttributes ? _attributes : null;
+        set => _attributes = value is { Count: > 0 } ? value : null;
+    }
 
     [JsonIgnore]
     public GeoCoordinate Coordinate => new(Latitude, Longitude);

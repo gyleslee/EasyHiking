@@ -6,6 +6,7 @@ namespace HikingGuide.App.ViewModels;
 public sealed partial class MapViewModel
 {
     private int _osmRoutePreviewRevision;
+    internal int RoutePreviewRevision => _osmRoutePreviewRevision;
 
     internal Task SetOsmHikingRoutePreviewAsync(HikingRouteGeometry? route, bool fit = false)
     {

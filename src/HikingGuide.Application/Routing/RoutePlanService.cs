@@ -9,7 +9,7 @@ public sealed class RoutePlanService
 {
     private const double JunctionToleranceMeters = .25;
     private readonly IRoutingProvider _provider;
-    private readonly IRoutingProvider? _golProvider;
+    private readonly IRoutingProvider? _golProvider, _trackProvider;
     private readonly IGeoDistanceService _distance;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Stack<(RouteControlPoint Point, RouteLeg? Leg, JunctionEdit? Junction)> _redo = new();
@@ -33,10 +33,11 @@ public sealed class RoutePlanService
     public bool CanRedo => _redo.Count > 0;
 
     public RoutePlanService(Guid projectId, RoutePlanningMode mode, IRoutingProvider provider,
-        IGeoDistanceService? distance = null, IRoutingProvider? golProvider = null)
+        IGeoDistanceService? distance = null, IRoutingProvider? golProvider = null, IRoutingProvider? trackProvider = null)
     {
         if (projectId == Guid.Empty) throw new ArgumentException("规划必须属于一个项目。", nameof(projectId));
         _provider = provider;
+        _trackProvider = trackProvider ?? (mode == RoutePlanningMode.VisibleTracks ? provider : null);
         _golProvider = golProvider ?? (mode == RoutePlanningMode.Gol ? provider : null);
         _distance = distance ?? GeoDistanceCalculator.Instance;
         Plan = new RoutePlan
@@ -45,6 +46,7 @@ public sealed class RoutePlanService
             PlanningMode = mode,
             CurrentLegMode = mode switch
             {
+                RoutePlanningMode.VisibleTracks => RouteLegMode.VisibleTracks,
                 RoutePlanningMode.Manual => RouteLegMode.Manual,
                 RoutePlanningMode.Gol => RouteLegMode.Gol,
                 _ => RouteLegMode.BRouter
@@ -78,7 +80,7 @@ public sealed class RoutePlanService
                 // 控制点是用户点击位置，路由端点则可能已吸附到路网。
                 // 手绘从路由实际终点继续；切回路由时，将手绘终点直接吸附到路网。
                 var last = Plan.Legs.LastOrDefault();
-                var start = ((Plan.PlanningMode is RoutePlanningMode.Mixed or RoutePlanningMode.Gol) && last is not null)
+                var start = ((Plan.PlanningMode is RoutePlanningMode.Mixed or RoutePlanningMode.Gol or RoutePlanningMode.VisibleTracks) && last is not null)
                     ? last.Geometry[^1] : previous.Coordinate;
                 IReadOnlyList<GeoCoordinate> geometry;
                 RouteRequestMetadata? metadata = null;
@@ -93,7 +95,9 @@ public sealed class RoutePlanService
                     var requestedAt = DateTimeOffset.UtcNow;
                     var requestStart = mode == RouteLegMode.BRouter && last?.Mode == RouteLegMode.BRouter
                         ? previous.Coordinate : start;
-                    var provider = mode == RouteLegMode.Gol
+                    var provider = mode == RouteLegMode.VisibleTracks
+                        ? _trackProvider ?? throw new InvalidOperationException("轨迹路由未就绪。")
+                        : mode == RouteLegMode.Gol
                         ? _golProvider ?? throw new InvalidOperationException("GOL 规划服务未就绪。")
                         : _provider;
                     var routed = await provider.RouteFootShortestAsync(requestStart, coordinate,
@@ -101,7 +105,7 @@ public sealed class RoutePlanService
                     geometry = routed.Geometry;
                     metadata = new RouteRequestMetadata
                     {
-                        Provider = mode == RouteLegMode.Gol ? "GOL" : "BRouter",
+                        Provider = mode == RouteLegMode.VisibleTracks ? "VisibleTracks" : mode == RouteLegMode.Gol ? "GOL" : "BRouter",
                         Profile = routed.Profile, DatasetId = routed.DatasetId,
                         RequestedStart = requestStart, RequestedEnd = coordinate,
                         RequestTime = requestedAt
@@ -124,6 +128,12 @@ public sealed class RoutePlanService
                     else if (Plan.PlanningMode == RoutePlanningMode.Mixed &&
                         last.Mode == RouteLegMode.BRouter && mode == RouteLegMode.BRouter)
                         alignedStart = start;
+                    else if (mode == RouteLegMode.VisibleTracks || last.Mode == RouteLegMode.VisibleTracks)
+                    {
+                        if (_distance.CalculateDistance(start, checkedGeometry[0]) > 25)
+                            throw new InvalidOperationException("与上一段相距过远，请在交汇处补充途经点。");
+                        alignedStart = start;
+                    }
                     else if (last.Mode == RouteLegMode.Gol || mode == RouteLegMode.Gol)
                     {
                         // Different datasets can snap to different roads. Use the common

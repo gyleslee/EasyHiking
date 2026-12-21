@@ -164,7 +164,17 @@ public sealed class DemDatabaseCatalog
         finally { _gate.Release(); }
     }
 
-    public DemDatabase Get(Guid id) { lock (_stateGate) return Require(id); }
+    public OnlineDem? Online {get;set;}
+    public IReadOnlyList<DemDatabase> Sources {
+        get {
+            var local=Databases;
+            if(Online is not {} o)return local;
+            return local.Concat(o.Choices(string.Join(",",local.Select(x=>x.Id+x.Fingerprint)))).ToArray();
+        }
+    }
+    public DemDatabase Get(Guid id) {
+        if(Online!=null&&(id==OnlineDem.Auto||OnlineDem.Remote(id)))return Sources.First(x=>x.Id==id);
+        lock (_stateGate) return Require(id); }
     public IReadOnlyList<RasterIndexEntry> GetEntries(Guid id)
     {
         lock (_stateGate) return _entries.TryGetValue(id, out var entries) ? entries : [];

@@ -53,6 +53,35 @@ public partial class App
                 checks[name]=state.GetProperty("active").GetBoolean()&&state.GetProperty("tiles").GetInt32()>0&&(visible?pixels>100:pixels==0);diagnostics.Add(new{Name=name,RedPixels=pixels,State=state});
                 await JS("window.hikingGuideGpuTest.clear()");
             }
+            if(Environment.GetEnvironmentVariable("HIKINGGUIDE_Z11_TEST")=="1")
+            {
+                await SyntheticCase("零米线不生成",(x,y)=>(x-258)*8d/512,false);
+                await Start(new{surfaceUrlTemplate="data:application/octet-stream;base64,"+Convert.ToBase64String(Synthetic((x,y)=>900+(x-2)*400d/512)),maxNativeZoom=16});
+                foreach(var (z,expected) in new[]{(10,0),(11,100),(12,100),(13,50),(14,10),(15,10),(11,100)})
+                {
+                    await JS($"window.hikingGuide3DTest.at([113.269571,24.464423],{z});true");
+                    await Task.Delay(850);
+                    var st=await JS("window.hikingGuideGpuTest.inspect()");
+                    var px=await Capture($"Z{z}");
+                    checks[$"Z{z}-{checks.Count}"]=st.GetProperty("distanceIntervals")[0].GetInt32()==expected && st.GetProperty("active").GetBoolean()==(expected>0) && (expected>0?px>100:px==0);
+                    diagnostics.Add(new{z,px,st});
+                }
+                await JS("window.hikingGuideGpuTest.clear()");
+                var manager=new MapSourceManagerWindow(GlobalSettingsService,MapSourceTestService,MapSourceTemplateService){Owner=owner};
+                manager.LibraryTabs.SelectedIndex=1;
+                manager.Show();
+                await Task.Delay(600);
+                await CaptureT10ClientAsync(manager,Path.Combine(folder,"82-contours.png"));
+                manager.Close();
+                var dialog=new Terrain3DWindow(main.Map){Owner=owner};
+                dialog.Show();
+                await Task.Delay(500);
+                await CaptureT10ClientAsync(dialog,Path.Combine(folder,"85-terrain-settings.png"));
+                dialog.Close();
+                var ok=checks.Values.All(v=>v);
+                await File.WriteAllTextAsync(output,JsonSerializer.Serialize(new{Passed=ok,Checks=checks,Diagnostics=diagnostics}));
+                return ok;
+            }
             await SyntheticCase("GPU-规则斜坡",(x,y)=>1000+(x-2)*100d/512,true);
             await SyntheticCase("GPU-平地不填色",(x,y)=>1050,false);
             await SyntheticCase("GPU-NoData透明",(x,y)=>null,false);

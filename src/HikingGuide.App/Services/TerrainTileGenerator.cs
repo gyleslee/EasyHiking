@@ -32,7 +32,7 @@ public sealed partial class TerrainTileGenerator(DemDatabaseCatalog catalog) : I
         try
         {
             Terrain3DSettings s;string? prefix;lock(_sync){s=_settings;prefix=_pathPrefix;}
-            if(s.Enabled&&s.TerrainDemDatabaseId is {} selected&&catalog.Databases.FirstOrDefault(d=>d.Id==selected) is {} current&&prefix?.Contains('/'+current.Fingerprint+'/',StringComparison.Ordinal)!=true)return false;
+            if(s.Enabled&&s.TerrainDemDatabaseId is {} selected&&catalog.Sources.FirstOrDefault(d=>d.Id==selected) is {} current&&prefix?.Contains('/'+current.Fingerprint+'/',StringComparison.Ordinal)!=true)return false;
             return !s.Enabled||(s.TerrainDemDatabaseId is {} id&&Sampler.Describe(id) is not null&&
                 _terrainProvider.SampleDetailed(id,new HikingGuide.Core.Geometry.GeoCoordinate(latitude,longitude)).Status==DemSampleStatus.Valid);
         }
@@ -43,7 +43,7 @@ public sealed partial class TerrainTileGenerator(DemDatabaseCatalog catalog) : I
         lock(_sync)
         {
             var choice=settings.TerrainDemDatabaseId is {} id?Sampler.Describe(id):null;
-            var db=catalog.Databases.FirstOrDefault(d=>d.Id==settings.TerrainDemDatabaseId);
+            var db=catalog.Sources.FirstOrDefault(d=>d.Id==settings.TerrainDemDatabaseId);
             var prefix=choice is null||db is null?null:$"/terrain/{choice.Id:N}/{db.Fingerprint}/{TerrainRgb.EncodingVersion}/";
             if(prefix!=_pathPrefix||settings.Enabled!=_settings.Enabled)
             {var old=_generation;_generation=new();old.Cancel();TerrainGenerationPriority.Shared.SetTerrainReady(!settings.Enabled||choice is null);}
@@ -63,7 +63,7 @@ public sealed partial class TerrainTileGenerator(DemDatabaseCatalog catalog) : I
         Terrain3DSettings settings;CancellationToken token;string? prefix;int maxNative;
         lock(_sync){settings=_settings;token=_generation.Token;prefix=_pathPrefix;maxNative=_maxNativeZoom;}
         if(!settings.Enabled||prefix is null)throw new OperationCanceledException();
-        var currentDatabase=catalog.Databases.FirstOrDefault(d=>d.Id==settings.TerrainDemDatabaseId);
+        var currentDatabase=catalog.Sources.FirstOrDefault(d=>d.Id==settings.TerrainDemDatabaseId);
         if(currentDatabase is null||!Directory.Exists(currentDatabase.RootPath)||!prefix.Contains('/'+currentDatabase.Fingerprint+'/',StringComparison.Ordinal))
             throw new TerrainUnavailableException("当前3D地形DEM未连接或数据已更新，地图已切回2D，请检查DEM后重新启用。");
         if(!uri.AbsolutePath.StartsWith(prefix,StringComparison.Ordinal))throw new FileNotFoundException("地形瓦片身份已失效。");

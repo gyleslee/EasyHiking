@@ -29,6 +29,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private sealed class PanelState
     {
         public double VisibilityColumnWidth { get; set; } = DefaultVisibilityWidth;
+        public string[] ShownPaths { get; set; } = [];
         public List<string> Roots { get; set; } = [];
         public List<string> Expanded { get; set; } = [];
         public string? Left { get; set; }
@@ -47,7 +48,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private readonly Grid _layout = new();
     private readonly TreeView _folders = new() { AllowDrop = true };
     private readonly ComboBox _destination = new() { DisplayMemberPath = nameof(TrackFolder.DisplayPath),
-        IsTextSearchEnabled = true, Width = 144, VerticalContentAlignment = VerticalAlignment.Center,
+        IsTextSearchEnabled = true, Width = 96, VerticalContentAlignment = VerticalAlignment.Center,
         Margin = new Thickness(0, 0, 7, 2) };
     private readonly TrackSearchControls _leftSearch = new(0);
     private readonly TrackSearchControls _rightSearch = new(1);
@@ -57,6 +58,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private readonly DispatcherTimer _periodic = new() { Interval = TimeSpan.FromMinutes(2) };
     private readonly List<FileSystemWatcher> _watchers = [];
     private TrackIndexSnapshot _snapshot = new([], [], [], 0, 0);
+    private event Action? _indexUpdated;
     private ILookup<string, TrackFolder> _children = Array.Empty<TrackFolder>().ToLookup(folder => folder.Path);
     private CancellationTokenSource? _job;
     private CancellationTokenSource? _preview;
@@ -78,6 +80,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
         _stateFile = Path.Combine(root, "panel.json");
         _index = new LocalTrackIndex(main.LocalTrackFiles, Path.Combine(root, "index.json"));
         _state = LoadState();
+        _remembered.UnionWith((_state.ShownPaths ?? []).Where(Path.IsPathFullyQualified));
         _state.Roots = _state.Roots.Distinct(LocalTrackIndex.Paths).ToList();
         if (!_state.UsesEqualWidthDefaults)
         {
@@ -278,6 +281,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
             var snapshot = await Task.Run(() => _index.ScanAsync(roots, progress, token), token);
             token.ThrowIfCancellationRequested();
             _snapshot = snapshot;
+            _indexUpdated?.Invoke();
             await RefreshMountedTrackRowsAsync();
             UpdateFolders();
             ResetWatchers();
@@ -466,14 +470,14 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
         else item.Background = Brushes.Transparent;
     }
 
-    private void UpdateLists(bool left, bool right)
+    private void UpdateLists(bool left, bool right, IReadOnlyDictionary<string,string>? renamed = null)
     {
         if (_updating || _disposed) return;
         _updating = true;
         try
         {
-            if (left) SetItems(_a, FilterTracks(_leftSearch, _state.Left));
-            if (right) SetItems(_b, FilterTracks(_rightSearch, _state.Right));
+            if (left) SetItems(_a, FilterTracks(_leftSearch, _state.Left),renamed);
+            if (right) SetItems(_b, FilterTracks(_rightSearch, _state.Right),renamed);
         }
         finally { _updating = false; }
         if (_previewGrid is { } previewGrid && (left && previewGrid == _a || right && previewGrid == _b) &&
@@ -493,7 +497,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
 
     private sealed class TrackSearchControls(int defaultScope)
     {
-        internal TextBox Input { get; } = new() { Width = 150, Margin = new Thickness(0, 0, 3, 2),
+        internal TextBox Input { get; } = new() { Width = 100, Margin = new Thickness(0, 0, 3, 2),
             VerticalContentAlignment = VerticalAlignment.Center, ToolTip = "按轨迹名称搜索，空格分隔多个关键词" };
         internal ComboBox Scope { get; } = new() { ItemsSource = new[] { "全部挂载", "当前文件夹" },
             SelectedIndex = defaultScope, Margin = new Thickness(0, 0, 3, 2) };
@@ -521,9 +525,9 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
         internal void Stop() => _delay.Stop();
     }
 
-    private static void SetItems(DataGrid grid, IEnumerable<TrackIndexRow> rows)
+    private static void SetItems(DataGrid grid, IEnumerable<TrackIndexRow> rows, IReadOnlyDictionary<string,string>? renamed = null)
     {
-        var selected = Selection(grid).Select(row => row.Path).ToHashSet(LocalTrackIndex.Paths);
+        var selected = Selection(grid).Select(row => renamed?.GetValueOrDefault(row.Path) ?? row.Path).ToHashSet(LocalTrackIndex.Paths);
         grid.ItemsSource = rows.OrderBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
         if (grid.Columns.FirstOrDefault(column => column.SortDirection.HasValue) is { } sorted)
             ApplySort(grid, sorted, sorted.SortDirection!.Value);
@@ -540,6 +544,7 @@ internal sealed partial class LocalTrackPanel : UserControl, IDisposable
     private void SaveState()
     {
         if (_updating) return;
+        _state.ShownPaths = _remembered.ToArray();
         _state.VisibilityColumnWidth = _a.Columns[0].Width.Value;
         _state.A = Columns(_a); _state.B = Columns(_b);
         var widths = _layout.ColumnDefinitions.Where((_, index) => index % 2 == 0).Select(column => column.ActualWidth).ToArray();

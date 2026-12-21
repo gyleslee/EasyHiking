@@ -42,7 +42,7 @@ public partial class WorldTileWindow : Window
         {
             var userData = Path.Combine(new ApplicationDataPaths().RootDirectory, "WebView2");
             Directory.CreateDirectory(userData);
-            var environment = await CoreWebView2Environment.CreateAsync(null, userData);
+            var environment = await WebViewMapBridge.CreateMapEnvironmentAsync(userData);
             await WorldWebView.EnsureCoreWebView2Async(environment);
             WorldWebView.CoreWebView2.SetVirtualHostNameToFolderMapping("hikingguide-world.local",
                 Path.Combine(AppContext.BaseDirectory, "Map", "Web"),

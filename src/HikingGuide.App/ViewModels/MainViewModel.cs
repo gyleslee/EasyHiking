@@ -99,6 +99,9 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
     private readonly RelayCommand<Track> _setMainCommand;
     private readonly RelayCommand<Track> _clearMainCommand;
     private readonly RelayCommand<Track> _deleteTrackCommand;
+    private readonly RelayCommand<Track> _copyTrackCommand;
+    public ICommand CopyTrackCommand => _copyTrackCommand;
+    internal bool IsEditingTrack(Track track) => IsTrackEditActive && ReferenceEquals(track, _trackEditTrack);
     private readonly RelayCommand<Track> _setTrackColorCommand;
     private readonly RelayCommand<object> _editProjectGeometryItemCommand;
     private readonly RelayCommand _showSelectedTracksCommand;
@@ -200,6 +203,8 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             track => !IsBusy && track is not null && CurrentProject?.MainGuideTrackId == track.Id);
         _deleteTrackCommand = new RelayCommand<Track>(DeleteTrack,
             track => !IsBusy && track is not null && CurrentProject?.Tracks.Contains(track) == true);
+        _copyTrackCommand = new RelayCommand<Track>(ConfirmCopyTrack,
+            track => !IsBusy && track is not null && CurrentProject?.Tracks.Contains(track) == true);
         _setTrackColorCommand = new RelayCommand<Track>(SetTrackColor,
             track => !IsBusy && track is not null && CurrentProject?.Tracks.Contains(track) == true);
         _editProjectGeometryItemCommand = new RelayCommand<object>(EditProjectGeometryItem,
@@ -216,7 +221,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         _showSelectedTracksCommand = new RelayCommand(() => SetSelectedTrackVisibility(true), HasSelectedTracks);
         _hideSelectedTracksCommand = new RelayCommand(() => SetSelectedTrackVisibility(false), HasSelectedTracks);
         _recolorSelectedTracksCommand = new RelayCommand(RecolorSelectedTracks, HasSelectedTracks);
-        _deleteSelectedProjectItemsCommand = new RelayCommand(DeleteSelectedProjectItems,
+        _deleteSelectedProjectItemsCommand = new RelayCommand(()=>DeleteSelectedProjectItems(),
             () => !IsBusy && _selectedProjectItems.Count > 0);
         _associateSelectedWaypointsCommand = new RelayCommand(AssociateSelectedWaypoints,
             () => !IsBusy && CurrentProject?.ActiveTrack is not null &&
@@ -646,6 +651,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         else if (CurrentProject is { } noSelectionProject)
         { noSelectionProject.ActiveTrackId = null; var context = _projects.OpenProjects.First(c => ReferenceEquals(c.Project, noSelectionProject)); context.SelectedTrackId = null; context.SelectedObjectId = null; }
         _selectedModel = node?.Model;
+        if (node != null) SetLocalTrackProperties(null);
         SelectedProperties.Clear();
         _markerElevationQueryVersion++;
         _trackPropertiesCancellation?.Cancel();
@@ -756,7 +762,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         if (elevationIndex == 0) return;
         if (app.DemProvider is null)
         {
-            foreach (var database in app.DemCatalog.Databases)
+            foreach (var database in app.DemCatalog.Sources.Where(d=>!HikingGuide.Infrastructure.Elevation.OnlineDem.Remote(d.Id)))
                 SelectedProperties.Insert(elevationIndex++, new($"{database.Name} 海拔",
                     app.DemStartupError ?? "DEM运行库不可用"));
             return;
@@ -772,7 +778,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         if (marker is GuideNode guide)
             SelectedProperties.Add(new("DEM查询位置", !guide.IsOrphaned &&
                 guide.SnappedCoordinate.HasValue ? "轨迹吸附坐标" : "原始坐标"));
-        foreach (var database in app.DemCatalog.Databases)
+        foreach (var database in app.DemCatalog.Sources.Where(d=>!HikingGuide.Infrastructure.Elevation.OnlineDem.Remote(d.Id)))
         {
             var label = $"{database.Name} 海拔";
             if (!Directory.Exists(database.RootPath))
@@ -794,7 +800,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
                     coordinate));
                 value = result.Status switch
                 {
-                    DemSampleStatus.Valid => $"{result.ElevationMeters:F1} m",
+                    DemSampleStatus.Valid => $"{result.ElevationMeters:F1} m"+(database.Id==result.DemDatabaseId?"":" · "+app.DemCatalog.Get(result.DemDatabaseId).Name),
                     DemSampleStatus.DatabaseDisconnected => "数据库未连接",
                     DemSampleStatus.NoCoverage => "无覆盖",
                     DemSampleStatus.InvalidUnit => "高程单位未确认",
@@ -967,12 +973,38 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             return;
         }
         _projects.Close();
+        ScheduleClosedProjectCleanup();
         _histories.Remove(closedContext.ContextId);
         if (previousContext is not null && !ReferenceEquals(previousContext, closedContext))
             _projects.Activate(previousContext.ContextId);
         await RememberActiveProjectAsync(_projects.CurrentProjectPath);
         RefreshProjectView();
         StatusText = $"项目已关闭：{target?.Name}";
+    }
+
+    private System.Windows.Threading.DispatcherTimer? _closedProjectCleanup;
+    private void ScheduleClosedProjectCleanup()
+    {
+        if (System.Windows.Application.Current is not { } app) return;
+        // Debounce a sequence of closes. Do not capture the closing context or its media.
+        if (_closedProjectCleanup is null)
+        {
+            _closedProjectCleanup = new(System.Windows.Threading.DispatcherPriority.ApplicationIdle, app.Dispatcher)
+                { Interval = TimeSpan.FromSeconds(4) };
+            _closedProjectCleanup.Tick += OnClosedProjectIdle;
+        }
+        _closedProjectCleanup.Stop();
+        _closedProjectCleanup.Start();
+    }
+
+    private void OnClosedProjectIdle(object? sender, EventArgs e)
+    {
+        if (IsBusy || !_mapRefreshTask.IsCompleted || !_periodicAutoSaveTask.IsCompleted) return;
+        _closedProjectCleanup?.Stop();
+        if (_applicationClosePending || GC.GetGCMemoryInfo().TotalCommittedBytes < 256L * 1024 * 1024) return;
+        // Return unused segments to Windows, including holes left by large image and JSON buffers.
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
     }
 
     private async Task RememberActiveProjectAsync(string? path)
@@ -1011,12 +1043,13 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         {
             var project = CurrentProject!;
             var result = await Task.Run(() => new ProjectImportBatch(_trackFiles).ReadAsync(paths, project, progress, token,
-                format == TrackFileFormat.Unknown ? null : format), token);
+                format == TrackFileFormat.Unknown ? null : format, deferSplit:true), token);
             if (!result.IsSuccess)
             {
                 _dialogs.ShowError("导入失败", string.Join(Environment.NewLine, result.Errors.Select(error => error.Message)));
                 return;
             }
+            await AskSplitImport(result,project,token);
             var importService = new ProjectImportService();
             var session = ProjectImportSession.Create(result, string.Join("; ", paths), project);
             await Task.Run(() => importService.Preview(session, project), token);
@@ -1293,7 +1326,26 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         static IEnumerable<NavigationNode> Flatten(NavigationNode n) { yield return n; foreach (var child in n.Children) foreach (var item in Flatten(child)) yield return item; }
     }
 
-    private IEnumerable<NavigationNode> VisibleSelectableNodes()
+    internal NavigationNode? AdjacentMarker(NavigationNode current, int step)
+    {
+        var path = FindNavigationPath(current.Model);
+        if (path.Count == 0) return null;
+        var markers = Enumerate(path[0]).ToList();
+        var index = markers.IndexOf(current);
+        if (index < 0 || index + step < 0 || index + step >= markers.Count) return null;
+        var target = markers[index + step];
+        foreach (var parent in FindNavigationPath(target.Model).SkipLast(1)) parent.IsExpanded = true;
+        return target;
+
+        static IEnumerable<NavigationNode> Enumerate(NavigationNode node)
+        {
+            if (node.IsMarker) yield return node;
+            foreach (var child in node.Children)
+                foreach (var marker in Enumerate(child)) yield return marker;
+        }
+    }
+
+    internal IEnumerable<NavigationNode> VisibleSelectableNodes()
     {
         foreach (var root in NavigationNodes)
             foreach (var node in Visit(root)) yield return node;
@@ -1354,6 +1406,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         _showSelectedTracksCommand.RaiseCanExecuteChanged();
         _hideSelectedTracksCommand.RaiseCanExecuteChanged();
         _recolorSelectedTracksCommand.RaiseCanExecuteChanged();
+        _removeMarkers?.RaiseCanExecuteChanged();
         _deleteSelectedProjectItemsCommand.RaiseCanExecuteChanged();
         _associateSelectedWaypointsCommand.RaiseCanExecuteChanged();
         _convertSelectedWaypointsCommand.RaiseCanExecuteChanged();
@@ -1363,7 +1416,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         OnPropertyChanged(nameof(SelectedProjectItemCount));
     }
 
-    private Track[] SelectedTracks() => CurrentProject?.Tracks.Where(_selectedProjectItems.Contains).ToArray() ?? [];
+    internal Track[] SelectedTracks() => CurrentProject?.Tracks.Where(_selectedProjectItems.Contains).ToArray() ?? [];
     private bool HasSelectedTracks() => !IsBusy && SelectedTracks().Length > 0;
 
     private void SetSelectedTrackVisibility(bool visible)
@@ -1380,7 +1433,11 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
 
         void Apply(IReadOnlyDictionary<Guid, bool> states) => project.ExecuteAtomicUpdate(p =>
         {
-            foreach (var state in states) MapLayerVisibility.SetTrackVisible(p.Settings.Map, state.Key, state.Value);
+            foreach (var state in states)
+            {
+                Map.ClearTemporaryVisibility(state.Key);
+                MapLayerVisibility.SetTrackVisible(p.Settings.Map, state.Key, state.Value);
+            }
             p.MarkDirty();
         });
     }
@@ -1535,23 +1592,24 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         }
     }
 
-    private void DeleteSelectedProjectItems()
+    private void DeleteSelectedProjectItems(bool markersOnly=false)
     {
         var project = CurrentProject;
         if (project is null) return;
-        var tracks = SelectedTracks();
+        var tracks = markersOnly ? Array.Empty<Track>() : SelectedTracks();
         var waypoints = project.Waypoints.Where(_selectedProjectItems.Contains).ToArray();
         var nodes = project.GuideNodes.Where(_selectedProjectItems.Contains).ToArray();
-        if (GeometrySelection().Length > 0)
+        if (!markersOnly && GeometrySelection().Length > 0)
         {
             _ = EditGeometrySelectionAsync(true, waypoints.Select(w => w.Id).Concat(nodes.Select(n => n.Id)).ToHashSet());
             return;
         }
         if (tracks.Length + waypoints.Length + nodes.Length == 0) return;
-        var message = $"确定从项目中删除所选的 {tracks.Length} 条轨迹、{waypoints.Length} 个普通标注和 {nodes.Length} 个攻略节点吗？\n\n" +
+        var message = tracks.Length==0 ? $"确定删除选中的 {waypoints.Length} 个普通标注和 {nodes.Length} 个攻略节点及其图片关联吗？可一次撤销。" :
+            $"确定从项目中删除所选的 {tracks.Length} 条轨迹、{waypoints.Length} 个普通标注和 {nodes.Length} 个攻略节点吗？\n\n" +
             "删除轨迹后，其未选中的标注仍会保留在“未关联标注”；原始 GPX/KML/KMZ 文件不会删除。此操作可撤销。";
-        if (MessageBox.Show(System.Windows.Application.Current.MainWindow, message,
-            "确认批量删除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (!AutoConfirmTrackEditForAutomation && MessageBox.Show(System.Windows.Application.Current.MainWindow, message,
+            "确认批量删除", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         var ownerIds = waypoints.Select(item => item.Id).Concat(nodes.Select(item => item.Id)).ToHashSet();
         var attachments = project.MediaAttachments.Where(item => ownerIds.Contains(item.OwnerId)).ToArray();
         var external = project.ExternalMediaReferences.Where(item => ownerIds.Contains(item.OwnerId)).ToArray();
@@ -2064,8 +2122,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
             marker is Waypoint point && !project.Waypoints.Contains(point) ||
             marker is GuideNode guide && !project.GuideNodes.Contains(guide) ||
             !_mapNodes.TryGetValue(marker.Id, out var node)) return;
-        node.IsSelected = true;
-        SelectNavigationNode(node, false);
+        UpdateProjectItemSelection(node,ModifierKeys.None,preserveExisting:true,focusOnMap:false);
     }
 
     public void SelectTrackFromMapContext(Track track)
@@ -2097,7 +2154,11 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         project.ExecuteAtomicUpdate(p =>
         {
             if (guideSegment) MapLayerVisibility.SetGuideSegmentVisible(p.Settings.Map, objectId, visible);
-            else MapLayerVisibility.SetTrackVisible(p.Settings.Map, objectId, visible);
+            else
+            {
+                Map.ClearTemporaryVisibility(objectId);
+                MapLayerVisibility.SetTrackVisible(p.Settings.Map, objectId, visible);
+            }
             p.MarkDirty();
         });
         OnPropertyChanged(nameof(WindowTitle));
@@ -3064,6 +3125,7 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         if (CurrentProject is not { } project) return;
         var markers = project.Waypoints.Cast<MapMarkerBase>().Concat(project.GuideNodes).Where(_selectedProjectItems.Contains).ToArray();
         if (markers.Length == 0) return;
+        if(markers.Length==1){await EditMarkerAsync(markers[0]);return;}
         var window = new BatchMarkerEditorWindow(markers, project) { Owner = System.Windows.Application.Current.MainWindow };
         if (window.ShowDialog() != true || window.Result is not { } patch || !ReferenceEquals(CurrentProject, project)) return;
         IsBusy = true;
@@ -3416,11 +3478,15 @@ public sealed partial class MainViewModel : ViewModelBase, IDisposable
         _pickSelectedMenuCommand.RaiseCanExecuteChanged();
         _associateCurrentTrackMenuCommand.RaiseCanExecuteChanged();
         _checkGuidesMenuCommand.RaiseCanExecuteChanged();
+        _removeMarkers?.RaiseCanExecuteChanged(); _splitParts?.RaiseCanExecuteChanged(); _searchMarkers?.RaiseCanExecuteChanged();
+        _copyTrackCommand.RaiseCanExecuteChanged();
+        _setTrackColorCommand.RaiseCanExecuteChanged();
         _openMediaCommand.RaiseCanExecuteChanged();
     }
 
     public void Dispose()
     {
+        _closedProjectCleanup?.Stop();
         _markerThumbnailLifetime.Cancel();
         foreach (var token in _guideSaveDebounce.Values.ToArray()) token.Cancel();
         _periodicAutoSaveCancellation?.Cancel();

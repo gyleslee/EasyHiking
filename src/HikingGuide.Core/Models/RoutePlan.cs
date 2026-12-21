@@ -2,8 +2,8 @@ using HikingGuide.Core.Geometry;
 
 namespace HikingGuide.Core.Models;
 
-public enum RoutePlanningMode { BRouter, Manual, Mixed, Gol }
-public enum RouteLegMode { BRouter, Manual, Gol }
+public enum RoutePlanningMode { BRouter, Manual, Mixed, Gol, VisibleTracks }
+public enum RouteLegMode { BRouter, Manual, Gol, VisibleTracks }
 
 /// <summary>未完成的规划草稿；只有提交产生的 Track 才进入项目文件。</summary>
 public sealed class RoutePlan

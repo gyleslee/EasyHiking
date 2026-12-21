@@ -203,9 +203,16 @@ public partial class PlaceSearchPanel
             Clipboard.SetText(FormattableString.Invariant($"{place.Coordinate.Latitude:F6}, {place.Coordinate.Longitude:F6}"));
     }
 
+    private void OnPlaceWeather(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { DataContext: Place place } item && Window.GetWindow(this) is MainWindow host)
+            host.WeatherAt(new(place.Name, place.Coordinate.Latitude, place.Coordinate.Longitude),
+                item.Tag is "favorite" ? "搜索结果关注" : "查询此处天气");
+    }
+
     private void OnAddWaypoint(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuItem { DataContext: Place place } && Main?.MapContextProject is not null)
-            Main.Map.RequestAddWaypoint(place.Coordinate.Latitude, place.Coordinate.Longitude);
+        if (sender is MenuItem { DataContext: Place place } && Main is not null)
+            Main.CopyPlace(place.Name,place.Coordinate);
     }
 }

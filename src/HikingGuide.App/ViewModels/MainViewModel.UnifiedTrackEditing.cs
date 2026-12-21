@@ -79,6 +79,13 @@ public sealed partial class MainViewModel
 
     public bool DeleteSelectionFromKeyboard(bool fromProjectTree)
     {
+        if(IsBusy)return false;
+        if(_selectedProjectItems.OfType<MapMarkerBase>().Any() && (fromProjectTree || SelectedMarker!=null || _selectedEditPoints.Count==0))
+        {
+            if(GeometrySelection().Length>0 && Map.TerrainCoordinateEditingBlocked)return true;
+            DeleteSelectedProjectItems();
+            return true;
+        }
         var command = !fromProjectTree && _selectedEditPoints.Count > 0 ? DeleteTrackPointCommand : DeleteGeometryCommand;
         if (!command.CanExecute(null)) return false;
         command.Execute(null); return true;

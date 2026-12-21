@@ -12,9 +12,12 @@ namespace HikingGuide.App;
 
 internal static class MountedMapColumnWidths
 {
-    internal static void Attach(DataGrid grid, IGlobalSettingsService settings, string panel, TextBlock status)
+    internal static void Attach(DataGrid grid, IGlobalSettingsService settings, string panel, TextBlock status) =>
+        Attach(grid, settings, panel, message => status.Text = message);
+
+    internal static void Attach(DataGrid grid, IGlobalSettingsService settings, string panel, Action<string> report)
     {
-        string Key(DataGridColumn column) => $"{panel}:{((column as DataGridBoundColumn)?.Binding is Binding binding ? binding.Path.Path : column.Header)}";
+        string Key(DataGridColumn column) => $"{panel}:{((column as DataGridBoundColumn)?.Binding is Binding binding ? binding.Path.Path + (binding.ConverterParameter is string suffix && panel == "Online" ? ":" + suffix : "") : column.Header)}";
         foreach (var column in grid.Columns)
             if (settings.Current.MountedMapColumnWidths?.TryGetValue(Key(column), out var width) == true &&
                 double.IsFinite(width) && width is >= 20 and <= 4000)
@@ -35,7 +38,7 @@ internal static class MountedMapColumnWidths
             current.MountedMapColumnOrder = order;
             try { await settings.SaveAsync(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
-            { status.Text = "地图列表列顺序未能保存：" + error.Message; }
+            { report("地图列表列顺序未能保存：" + error.Message); }
         };
 
         async void Save()
@@ -57,7 +60,7 @@ internal static class MountedMapColumnWidths
             current.MountedMapColumnWidths = widths;
             try { await settings.SaveAsync(); }
             catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
-            { status.Text = "地图列表列宽未能保存：" + error.Message; }
+            { report("地图列表列宽未能保存：" + error.Message); }
         }
 
         grid.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, e) =>

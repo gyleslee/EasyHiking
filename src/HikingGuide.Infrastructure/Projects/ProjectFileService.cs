@@ -132,10 +132,16 @@ public sealed class ProjectFileService : IProjectFileService
             progress?.Report(new ProjectOperationProgress("正在读取项目清单……"));
             using var archive = ZipFile.OpenRead(fullPath);
             var entries = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            ZipArchiveEntry? analysisEntry = null;
             foreach (var entry in archive.Entries.Where(item => !string.IsNullOrEmpty(item.Name) &&
                          !item.FullName.StartsWith("media/originals/", StringComparison.OrdinalIgnoreCase)))
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (entry.FullName.Replace('\\', '/').Equals("analysis/results.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    analysisEntry = entry;
+                    continue;
+                }
                 using var input = entry.Open();
                 // ZIP已记录解压长度；直接读入最终缓冲，避免大分析缓存反复扩容再复制一份。
                 // 仍完整读取、解析和验证所有数据，不丢弃或延迟加载分析结果。
@@ -148,6 +154,17 @@ public sealed class ProjectFileService : IProjectFileService
 
             var manifest = DeserializeRequired<ProjectManifest>(entries, "manifest.json", "项目清单缺失或损坏。");
             ValidateManifest(manifest);
+            // Legacy migrations must still receive every entry, including any cached analysis.
+            if (analysisEntry != null && manifest.ProjectVersion < ProjectMigrationRegistry.CurrentProjectVersion)
+            {
+                if (analysisEntry.Length > Array.MaxLength) throw new InvalidDataException();
+                await using var legacy = analysisEntry.Open();
+                var bytes = GC.AllocateUninitializedArray<byte>((int)analysisEntry.Length);
+                await legacy.ReadExactlyAsync(bytes, cancellationToken);
+                if (legacy.ReadByte() != -1) throw new InvalidDataException();
+                entries["analysis/results.json"] = bytes;
+                analysisEntry = null;
+            }
             var migrationContext = new ProjectMigrationContext { Entries = entries, ProjectVersion = manifest.ProjectVersion };
             await _migrationRegistry.ApplyAsync(migrationContext, cancellationToken);
             if (migrationContext.ProjectVersion != manifest.ProjectVersion)
@@ -155,7 +172,13 @@ public sealed class ProjectFileService : IProjectFileService
 
             // 迁移已完成且条目字典不再修改；大分析缓存与轨迹解码可独立并行。
             // 返回项目之前仍等待全部分析数据，不改变项目结构或完整性校验。
-            pendingAnalyses = Task.Run(() => DeserializeOptional<List<ElevationAnalysisResult>>(entries, "analysis/results.json"), cancellationToken);
+            pendingAnalyses = Task.Run(async () =>
+            {
+                if (analysisEntry is null)
+                    return DeserializeOptional<List<ElevationAnalysisResult>>(entries, "analysis/results.json");
+                await using var stream = analysisEntry.Open();
+                return await JsonSerializer.DeserializeAsync<List<ElevationAnalysisResult>>(stream, JsonOptions, cancellationToken);
+            }, cancellationToken);
 
             progress?.Report(new ProjectOperationProgress("正在读取轨迹数据……"));
             var document = DeserializeRequired<ProjectDocument>(entries, "project.json", "项目基本信息缺失或损坏。");
@@ -343,7 +366,8 @@ public sealed class ProjectFileService : IProjectFileService
                 Routing = Serialize(project.RouteControlPoints.ToList()),
                 ManualData = Serialize(project.ManualData), AnalysisProfile = Serialize(project.AnalysisProfile),
                 AnalysisResult = Serialize(project.AnalysisResult), Settings = Serialize(project.Settings),
-                ElevationAnalyses = Serialize(project.ElevationAnalyses.ToList()),
+                // Results are replaced as immutable records. Snapshot membership under the project lock.
+                ElevationAnalyses = project.ElevationAnalyses.ToArray(),
                 GuideData = new Dictionary<string, byte[]>
                 {
                     ["guide-data/settings.json"] = Serialize(project.GuideData.Settings),
@@ -379,7 +403,9 @@ public sealed class ProjectFileService : IProjectFileService
         await WriteEntryAsync(archive, "manual_data.json", snapshot.ManualData, cancellationToken);
         await WriteEntryAsync(archive, "analysis_profile.json", snapshot.AnalysisProfile, cancellationToken);
         await WriteEntryAsync(archive, "analysis_result.json", snapshot.AnalysisResult, cancellationToken);
-        await WriteEntryAsync(archive, "analysis/results.json", snapshot.ElevationAnalyses, cancellationToken);
+        var analysisEntry = archive.CreateEntry("analysis/results.json", CompressionLevel.Optimal);
+        await using (var output = analysisEntry.Open())
+            await JsonSerializer.SerializeAsync(output, snapshot.ElevationAnalyses, JsonOptions, cancellationToken);
         foreach (var (entryName, bytes) in snapshot.GuideData)
             await WriteEntryAsync(archive, entryName, bytes, cancellationToken);
         await WriteEntryAsync(archive, "settings.json", snapshot.Settings, cancellationToken);

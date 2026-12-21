@@ -33,13 +33,17 @@ async function readOcean() {
   // Natural Earth v5.1.1, 1:10m ocean polygons, public domain.
   const response = await fetch(new URL("./natural-earth-ocean-10m.geojson.gz", import.meta.url));
   if (!response.ok || !response.body) throw new Error("无法读取内置海洋数据");
-  return new Response(response.body.pipeThrough(new DecompressionStream("gzip"))).json();
+  // Give the worker a URL instead of retaining a second full coordinate tree in the UI.
+  const body = new Response(response.body.pipeThrough(new DecompressionStream("gzip")));
+  return URL.createObjectURL(await body.blob());
 }
 
 export function configureWorldFallback(map, base) {
   if (!base?.offlineBase || !base.visible) {
     for (const id of worldFallbackLayers) if (map.getLayer(id)) map.removeLayer(id);
     for (const id of [overviewId, oceanId, provinceNameId]) if (map.getSource(id)) map.removeSource(id);
+    oceanData?.then(url => URL.revokeObjectURL(url), () => {});
+    oceanData = undefined;
     return;
   }
 
@@ -67,7 +71,7 @@ export function configureWorldFallback(map, base) {
       minzoom:provinceZoom, maxzoom:8,
       filter:["all", ["==", ["to-number", ["get","admin_level"], 0], 4],
         ["!=", ["to-number", ["get","maritime"], 0], 1]],
-      paint:{"line-color":"#176d68", "line-width":3.2, "line-join":"round"}});
+      layout:{"line-join":"round"}, paint:{"line-color":"#176d68", "line-width":3.2}});
     map.addLayer({id:cityNameId, source:overviewId, "source-layer":"place", type:"symbol",
       minzoom:6, maxzoom:8,
       filter:["==", ["get","class"], "city"],
@@ -96,10 +100,11 @@ export function configureWorldFallback(map, base) {
       paint:{"fill-color":"#9acae4", "fill-antialias":false}});
     const source = map.getSource(oceanId);
     oceanData ??= readOcean();
-    oceanData.then(data => {
+    const current = oceanData;
+    current.then(data => {
       if (map.getSource(oceanId) === source) source.setData(data);
     }).catch(error => {
-      oceanData = undefined;
+      if (oceanData === current) oceanData = undefined;
       console.warn("Natural Earth 海洋数据加载失败", error);
     });
   }

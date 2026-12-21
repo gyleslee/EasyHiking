@@ -14,8 +14,21 @@ public partial class MapSourceManagerWindow : Window
     private readonly ObservableCollection<MapSourceDefinition> _items;
     private bool _loading;
     private bool _allowClose;
-    private bool _modelessAfterSelection;
-    public void HideForOfflineSelection(){_modelessAfterSelection=true;Hide();}
+    private WindowState _restoreState = WindowState.Normal;
+    internal bool HasActiveOperation => PbfPanel.IsBusy || MapsforgePanel.IsBusy || MountedPanel.IsBusy;
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        if (WindowState != WindowState.Minimized) _restoreState = WindowState;
+    }
+
+    internal void RestoreManager()
+    {
+        if (WindowState == WindowState.Minimized) WindowState = _restoreState;
+        Activate();
+    }
+    public void HideForOfflineSelection(){Hide();}
     public void ShowAfterOfflineSelection(){Show();Activate();}
     private CancellationTokenSource? _saveDelay;
     private bool _terrainCacheBusy;
@@ -30,6 +43,7 @@ public partial class MapSourceManagerWindow : Window
     {
         InitializeComponent(); _settings=settings;_tester=tester;_templates=templates;
         _items=new(settings.Current.MapSources.Where(s=>!s.IsLocalCollection).Select(s=>s.DeepCopy())); SourcesGrid.ItemsSource=_items;
+        MountedMapColumnWidths.Attach(SourcesGrid, settings, "Online", message => TestResults.Text = message);
         PbfPanel.Initialize(settings);
         MapsforgePanel.Initialize(settings);
         MountedPanel.Initialize(settings);
@@ -52,13 +66,13 @@ public partial class MapSourceManagerWindow : Window
     private void LoadTerrain()
     {
         var s=_settings.Current.OfflineTerrain ?? new();
-        TerrainDem.ItemsSource=((App)System.Windows.Application.Current).DemCatalog.Databases;
+        TerrainDem.ItemsSource=((App)System.Windows.Application.Current).DemCatalog.Sources;
         TerrainDem.SelectedValue=_settings.Current.Terrain3D?.TerrainDemDatabaseId;
         TerrainContours.IsChecked=s.ContoursVisible;TerrainHillshade.IsChecked=s.HillshadeVisible;
         TerrainColor.Content=s.ContourColor;TerrainContourCache.Text=s.ContourCacheMb.ToString();TerrainShadeCache.Text=s.HillshadeCacheMb.ToString();TerrainOpacity.Value=s.HillshadeOpacity*100;
         TerrainMajorContours.IsChecked=s.MajorContoursEnabled;TerrainMajorInterval.Text=s.MajorContourIntervalMeters.ToString();
         TerrainContourOpacity.Value=s.ContourOpacity*100;
-        TerrainLowInterval.Text=s.LowContourIntervalMeters.ToString();TerrainHighInterval.Text=s.HighContourIntervalMeters.ToString();
+        TerrainLowInterval.Text=s.LowContourIntervalMeters.ToString();TerrainMiddleInterval.Text=s.MiddleContourIntervalMeters.ToString();TerrainHighInterval.Text=s.HighContourIntervalMeters.ToString();
         TerrainLineWidth.Text=s.ContourLineWidth.ToString(System.Globalization.CultureInfo.CurrentCulture);TerrainMajorLineWidth.Text=s.MajorContourLineWidth.ToString(System.Globalization.CultureInfo.CurrentCulture);
         TerrainMajorColor.Content=s.MajorContourColor??s.ContourColor;
         TerrainSmooth.IsChecked=s.SmoothContours;
@@ -74,7 +88,7 @@ public partial class MapSourceManagerWindow : Window
         if(_terrainCacheBusy)return;
         if(!int.TryParse(TerrainMajorInterval.Text,out var major)||major<=0)
         {TerrainStatus.Text="主等高线间隔请输入大于0的整数，单位米，例如50、100、200。";return;}
-        if(!int.TryParse(TerrainLowInterval.Text,out var low)||!int.TryParse(TerrainHighInterval.Text,out var high)||
+        if(!int.TryParse(TerrainLowInterval.Text,out var low)||!int.TryParse(TerrainMiddleInterval.Text,out var middle)||!int.TryParse(TerrainHighInterval.Text,out var high)||
             !double.TryParse(TerrainLineWidth.Text,out var lineWidth)||!double.TryParse(TerrainMajorLineWidth.Text,out var majorWidth))
         {TerrainStatus.Text="等高距请输入整数米，线宽请输入数值（像素）。";return;}
         if(!int.TryParse(TerrainContourCache.Text,out var contours)||!int.TryParse(TerrainShadeCache.Text,out var shade))
@@ -82,9 +96,9 @@ public partial class MapSourceManagerWindow : Window
         var s=_settings.Current.OfflineTerrain with{DemDatabaseId=_settings.Current.Terrain3D?.TerrainDemDatabaseId,ContoursVisible=TerrainContours.IsChecked==true,HillshadeVisible=TerrainHillshade.IsChecked==true,ContourColor=TerrainColor.Content.ToString()!,ContourCacheMb=contours,HillshadeCacheMb=shade,HillshadeOpacity=TerrainOpacity.Value/100,MajorContoursEnabled=TerrainMajorContours.IsChecked==true,MajorContourIntervalMeters=major};
         if(!s.IsValid){TerrainStatus.Text="缓存容量或颜色无效，请检查设置。";return;}
         var app=(App)System.Windows.Application.Current;
-        if((s.ContoursVisible||s.HillshadeVisible)&&(s.DemDatabaseId is not {} id||app.DemCatalog.Databases.FirstOrDefault(d=>d.Id==id) is not {Status:HikingGuide.Infrastructure.Elevation.DemDatabaseStatus.Ready}||app.DemProvider is null))
+        if((s.ContoursVisible||s.HillshadeVisible)&&(s.DemDatabaseId is not {} id||app.DemCatalog.Sources.FirstOrDefault(d=>d.Id==id) is not {Status:HikingGuide.Infrastructure.Elevation.DemDatabaseStatus.Ready}||app.DemProvider is null))
         {TerrainStatus.Text="请先选择可读取、已完成扫描的DEM数据库。";return;}
-        s=s with {ContourOpacity=TerrainContourOpacity.Value/100,LowContourIntervalMeters=low,HighContourIntervalMeters=high,ContourLineWidth=lineWidth,MajorContourLineWidth=majorWidth,MajorContourColor=TerrainMajorColor.Content.ToString(),SmoothContours=TerrainSmooth.IsChecked==true};
+        s=s with {ContourOpacity=TerrainContourOpacity.Value/100,LowContourIntervalMeters=low,MiddleContourIntervalMeters=middle,HighContourIntervalMeters=high,ContourLineWidth=lineWidth,MajorContourLineWidth=majorWidth,MajorContourColor=TerrainMajorColor.Content.ToString(),SmoothContours=TerrainSmooth.IsChecked==true};
         if(!s.IsValid){TerrainStatus.Text="等高距应为1—10000米；普通线宽0.3—20像素，主线宽0.3—40像素。";return;}
         _settings.Current.OfflineTerrain=s;
         if(!await SaveSafelyAsync()){TerrainStatus.Text="保存失败，请检查设置目录权限。";return;}
@@ -242,7 +256,7 @@ public partial class MapSourceManagerWindow : Window
         {TestResults.Text=$"清空“{sourceName}”缓存失败：{error.Message}";}
         finally{_onlineCacheBusy=false;ClearOnlineCacheButton.IsEnabled=Selected is not null;}
     }
-    private async void OnSave(object sender,RoutedEventArgs e){_saveDelay?.Cancel();if(await SaveSafelyAsync()){_allowClose=true;if(_modelessAfterSelection)Close();else DialogResult=true;}}
+    private async void OnSave(object sender,RoutedEventArgs e){if(HasActiveOperation){WindowState=WindowState.Minimized;return;}_saveDelay?.Cancel();if(await SaveSafelyAsync()){_allowClose=true;Close();}}
 }
 
 

@@ -94,22 +94,23 @@ public sealed class GuideDataCoordinator(DemDatabaseCatalog catalog, IElevationP
                 throw new InvalidOperationException("DEM数据库未连接；可查看历史统计，不能重新计算。");
             var source = new ElevationSourceDescriptor(gps ? ElevationSourceType.Gps : ElevationSourceType.Dem,
                 gps ? null : input.Settings.DemDatabaseId, gps ? "GPS原始高程" : catalog.Get(input.Settings.DemDatabaseId!.Value).Name, input.SourceFingerprint);
+            var series=!gps&&provider is DemElevationProvider dem?dem.ForSeries(input.Settings.DemDatabaseId!.Value,input.Track.GeometryParts.SelectMany(s=>s.Points).Select(p=>p.Coordinate),cancellationToken):provider;
             var raw = gps ? _engine.BuildGrid(input.Track, new(profile.SampleSpacingMeters, 0, profile.SlopeWindowMeters))
                 .Select(p => new TerrainElevationSample(p.PartIndex, p.DistanceMeters, p.Coordinate, p.GpsElevationMeters)).ToArray() :
-                await UniformTerrainSampler.SampleDemAsync(input.Track.GeometryParts, input.Settings.DemDatabaseId!.Value, provider, profile.SampleSpacingMeters, cancellationToken);
+                await UniformTerrainSampler.SampleDemAsync(input.Track.GeometryParts, input.Settings.DemDatabaseId!.Value, series, profile.SampleSpacingMeters, cancellationToken);
             var terrain = LocusTerrainDistanceClassifier.Classify(raw, profile, input.Geometry, input.SourceFingerprint, cancellationToken);
             var output = new List<GuideNodeDerivedData>(); double? ascent = 0, descent = 0;
             for (var i = 0; i < input.Nodes.Length; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var node = input.Nodes[i]; var position = node.ExactPosition!;
-                var analysis = await _engine.AnalyzeAsync(input.Ranges[i], source, elevationProfile, provider, cancellationToken: cancellationToken);
+                var analysis = await _engine.AnalyzeAsync(input.Ranges[i], source, elevationProfile, series, cancellationToken: cancellationToken);
                 // P8 Summary保留部分覆盖信息，但累计量只能在完整覆盖时作为最终结果。
                 var complete = analysis.Summary.Availability == ElevationAvailability.Complete;
                 double? up = complete ? analysis.Summary.AscentMeters : null, down = complete ? analysis.Summary.DescentMeters : null;
                 ascent = ascent.HasValue && up.HasValue ? ascent + up : null;
                 descent = descent.HasValue && down.HasValue ? descent + down : null;
-                var height = gps ? GpsAt(input.Track, position) : await provider.SampleAsync(input.Settings.DemDatabaseId!.Value, position.SnappedCoordinate, cancellationToken);
+                var height = gps ? GpsAt(input.Track, position) : await series.SampleAsync(input.Settings.DemDatabaseId!.Value, position.SnappedCoordinate, cancellationToken);
                 if (height is double h && !double.IsFinite(h)) height = null;
                 GuideSegmentStatistics? incoming = null;
                 if (i > 0)

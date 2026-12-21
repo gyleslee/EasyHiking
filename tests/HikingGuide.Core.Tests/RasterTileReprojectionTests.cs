@@ -5,6 +5,14 @@ namespace HikingGuide.Core.Tests;
 
 public sealed class RasterTileReprojectionTests
 {
+    [Fact] public void HighResolutionGcjTileRetainsSize()
+    {
+        var plan = new RasterTileReprojection(16,53940,26421,MapSourceCoordinateSystem.Gcj02,tileSize:512);
+        var image = new RasterTileImage(512,512,Enumerable.Repeat((byte)255,512*512*4).ToArray());
+        var rgba = plan.Render(plan.RequiredTiles.ToDictionary(address=>address,_=>image));
+        Assert.Equal(512*512*4,rgba.Length);
+        Assert.Equal(255,rgba[^1]);
+    }
     [Fact] public void KnownBeijingCoordinateMatchesReference()
     {
         var gcj=MapCoordinateTransform.FromWgs84(116.404,39.915,MapSourceCoordinateSystem.Gcj02);

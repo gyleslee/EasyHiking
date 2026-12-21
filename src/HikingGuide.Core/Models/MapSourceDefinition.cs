@@ -44,6 +44,7 @@ public sealed class MapSourceDefinition
         _ => "不支持的坐标系"
     };
     public int CacheCapacityMb {get;set;} = 500;
+    public int TileSize { get; set; } = 256;
     public int MinZoom { get; set; }
     public int MaxZoom { get; set; } = 19;
     /// <summary>内部统一使用 0～1。</summary>
@@ -75,6 +76,7 @@ public sealed class MapSourceDefinition
         OfflineHasVector = OfflineHasVector,
         CoordinateSystem = CoordinateSystem,
         CacheCapacityMb = CacheCapacityMb,
+        TileSize = TileSize,
         MinZoom = MinZoom,
         MaxZoom = MaxZoom,
         Opacity = Opacity,

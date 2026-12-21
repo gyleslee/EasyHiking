@@ -13,6 +13,40 @@ namespace HikingGuide.App.LocalTracks;
 
 internal sealed partial class LocalTrackPanel
 {
+    internal async Task CheckKmzReplacementAsync(string folder,TrackIndexSnapshot snapshot,string report,Dictionary<string,object?> checks)
+    {
+        for(int i=0;i<100 && _job is not null;i++) await Task.Delay(50);
+        _refresh.Stop();
+        _state.Roots=[folder];
+        _state.Left=_state.Right=folder;
+        _snapshot=snapshot;
+        UpdateFolders();
+        var inputs=new List<(string,HikingGuide.Application.TrackFiles.TrackImportResult)>();
+        foreach(var row in snapshot.Files)
+            inputs.Add((row.Name,await _main.LocalTrackFiles.ImportAsync(row.Path)));
+        await ExportImagesAsync(snapshot.Files,report);
+        checks["列表实际内容"]=new[]{_a,_b}.Select(grid=>grid.Items.Cast<TrackIndexRow>().Select(row=>new{row.Path,row.Bytes,row.Format}).ToArray()).ToArray();
+        checks["两个列表立即显示KMZ"]=inputs.Count>0 &&
+            new[]{_a,_b}.All(grid=>grid.Items.Count==inputs.Count && grid.Items.Cast<TrackIndexRow>()
+                .All(row=>row.Format=="KMZ" && row.Bytes==new FileInfo(row.Path).Length));
+        foreach(var (name,input) in inputs)
+        {
+            var path=Path.ChangeExtension(input.SourceFile!,".kmz");
+            using var zip=System.IO.Compression.ZipFile.OpenRead(path);
+            using var stream=zip.GetEntry("doc.kml")!.Open();
+            var xml=System.Xml.Linq.XDocument.Load(stream);
+            System.Xml.Linq.XNamespace kml="http://www.opengis.net/kml/2.2";
+            var lines=xml.Descendants(kml+"LineString").ToArray();
+            checks[name+"标准轨迹线"]=lines.Length>0 && lines.Sum(line=>line.Element(kml+"coordinates")!.Value
+                .Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries).Length)==input.TrackPointCount;
+            var read=await _main.LocalTrackFiles.ImportAsync(path);
+            checks[name+"回读"]=read.IsSuccess && read.TrackPointCount==input.TrackPointCount &&
+                read.TrackPointsWithTimestamp==input.TrackPointsWithTimestamp && read.TrackPointsWithElevation==input.TrackPointsWithElevation &&
+                read.MediaAttachments.Count==1 && read.Waypoints.Count==1;
+        }
+        var scanned=await _index.ScanAsync([folder],new Progress<string>(),default);
+        checks["重扫后只剩KMZ"]=scanned.Files.Length==inputs.Count && scanned.Files.All(row=>row.Format=="KMZ" && row.Error is null);
+    }
     internal async Task ShowAutomationLibraryAsync(string root, TrackIndexSnapshot snapshot, string report,
         Dictionary<string, object?> checks)
     {
@@ -195,6 +229,17 @@ internal sealed partial class LocalTrackPanel
 
         checks["显示勾选列固定在两个列表最前方"] =
             _a.Columns[0].DisplayIndex == 0 && _b.Columns[0].DisplayIndex == 0 && _a.FrozenColumnCount >= 1;
+        await SetTrackVisibilityAsync([rows[0],rows[1]],true,false);
+        var savedPaths = LoadState().ShownPaths;
+        _remembered.Clear();
+        _visibleTracks.Clear();
+        foreach(var row in rows) row.ShownOnMap=false;
+        _remembered.UnionWith(savedPaths);
+        await RefreshMountedTrackRowsAsync();
+        checks["从面板设置恢复勾选及地图显示"] = rows[0].ShownOnMap && rows[1].ShownOnMap && !rows[2].ShownOnMap &&
+            await Wait(state => Tracks(state).SetEquals(ids.Take(2)));
+        await SetTrackVisibilityAsync(rows,false,false);
+        checks["隐藏后清除显示记忆"] = LoadState().ShownPaths.Length==0;
         var originalWidth = _a.Columns[0].Width.Value;
         _b.Columns[0].Width = 68;
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
@@ -273,7 +318,12 @@ internal sealed partial class LocalTrackPanel
         await web.ExecuteScriptAsync("window.hikingGuideOfflineTest.click(113,23)");
         checks["点击地图空白处保留勾选轨迹并恢复一般样式"] = await Wait(state =>
             Tracks(state).SetEquals([ids[0], ids[1]]) && Picked(state).Count == 0);
+        _rightSearch.Input.Text = "不存在的名称";
+        LocateRightRow(rows[1]);
+        checks["地图定位右侧轨迹"] = Equals(_b.SelectedItem, rows[1]) && _rightSearch.Input.Text.Length == 0;
         await PreviewAsync([rows[2]], _a, fit: false);
+        checks["选中轨迹属性"] = _main.DisplayedProperties.First().Value == rows[2].Name &&
+            _main.DisplayedProperties.Any(p => p.Name == "GPS 下降" && p.Value == "—");
         await Wait(state => Picked(state).SetEquals([ids[2]]));
         var selectionState = await State();
         checks["改选后地图状态"] = new { Lines = Tracks(selectionState).ToArray(),

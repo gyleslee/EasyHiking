@@ -116,7 +116,7 @@ public partial class App
         await Shot("32-batch-markers.png", "批量编辑普通标注与攻略节点", () =>
         {
             var batch = new BatchMarkerEditorWindow(project.GuideNodes.Take(2).Cast<MapMarkerBase>().Concat(project.Waypoints.Take(1)).ToArray(), project);
-            batch.ApplyDescription.IsChecked = true; batch.DescriptionBox.Text = "示例：请核实现场路况与补给。";
+            batch.DescriptionBox.Text = "示例：请核实现场路况与补给。";
             return Show(batch, "仅勾选描述；名称、类型与各点身份保持不变。未保存修改。");
         });
         await Shot("35-snap-branches.png", "重合路段选择去程或回程", () =>

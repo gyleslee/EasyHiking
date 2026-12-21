@@ -10,6 +10,14 @@ namespace HikingGuide.App.ViewModels;
 
 public sealed partial class MainViewModel
 {
+    private double _photoPercent = -1;
+    public bool UnknownProgress => PhotoPercent < 0;
+    public double PhotoPercent
+    {
+        get => _photoPercent;
+        private set { SetField(ref _photoPercent, value); OnPropertyChanged(nameof(UnknownProgress)); }
+    }
+
     internal ITrackFileService LocalTrackFiles => _trackFiles;
 
     internal sealed record LocalTrackProjectTarget(Guid Id, string Label, bool Current);
@@ -47,12 +55,13 @@ public sealed partial class MainViewModel
                     if (choice == MessageBoxResult.No) { errors.Add($"{Path.GetFileName(path)}：已跳过重复导入。"); continue; }
                 }
                 var result = await Task.Run(() => import.ReadAsync([path], project, cancellationToken: token,
-                    prepareFile: (file, ct) => LocalTrackPhotos.AttachToImportAsync(file, ct, errors)), token);
+                    prepareFile: (file, ct) => LocalTrackPhotos.AttachToImportAsync(file, ct, errors),deferSplit:true), token);
                 if (!result.IsSuccess)
                 {
                     errors.AddRange(result.Errors.Select(error => error.Message));
                     continue;
                 }
+                await AskSplitImport(result,project,token);
                 var session = ProjectImportSession.Create(result, path, project);
                 var plan = await Task.Run(() => service.Prepare(session, project), token);
                 if (plan.Tracks.Count + plan.Waypoints.Count + plan.GuideNodes.Count == 0)
@@ -111,9 +120,9 @@ public sealed partial class MainViewModel
                     is not { } project) return;
             Track[] selected = owner._selectedProjectItems.Contains(track)
                 ? project.Tracks.Where(owner._selectedProjectItems.Contains).ToArray() : [track];
-            await owner.RunTrackOperationAsync("正在下载标注图片…", async (progress, token) =>
+            await owner.RunOperationAsync("正在下载标注图片…", async token =>
             {
-                owner.StatusText = await owner.DownloadProjectTrackPhotosAsync(project, selected, token, progress);
+                owner.StatusText = await owner.DownloadProjectTrackPhotosAsync(project, selected, token);
                 MessageBox.Show(System.Windows.Application.Current.MainWindow, owner.StatusText, "下载标注图片");
             });
         }
@@ -122,42 +131,61 @@ public sealed partial class MainViewModel
     internal async Task<string> DownloadProjectTrackPhotosAsync(HikingProject project, IReadOnlyList<Track> tracks,
         CancellationToken token, IProgress<TrackOperationProgress>? progress = null)
     {
-        var ids = tracks.Select(track => track.Id).ToHashSet();
-        var owners = project.Waypoints.Where(point => point.AssociatedTrackId is Guid id && ids.Contains(id))
-            .Select(point => point.Id).Concat(project.GuideNodes.Where(node =>
-                node.TrackId is Guid trackId && ids.Contains(trackId) ||
-                node.SourceTrackId is Guid sourceId && ids.Contains(sourceId))
-                .Select(node => node.Id)).ToHashSet();
+        var owners = new Dictionary<Guid, int>();
+        var indices = new Dictionary<Guid, int>();
+        for (int i = 0; i < tracks.Count; i++) indices.TryAdd(tracks[i].Id,i);
+        foreach (var w in project.Waypoints)
+            if (w.AssociatedTrackId is Guid id && indices.TryGetValue(id, out var index)) owners[w.Id] = index;
+        foreach (var n in project.GuideNodes)
+            if ((n.TrackId is Guid track && indices.TryGetValue(track, out var slot)) ||
+                (n.SourceTrackId is Guid source && indices.TryGetValue(source, out slot))) owners[n.Id] = slot;
         var already = project.MediaAttachments.Where(item => item.SourceKind == MediaSourceKind.ExternalUrl)
             .Select(item => (item.OwnerId, item.SourceReference)).ToHashSet();
-        var references = project.ExternalMediaReferences.Where(item => owners.Contains(item.OwnerId))
+        var references = project.ExternalMediaReferences.Where(item => owners.ContainsKey(item.OwnerId))
             .DistinctBy(item => (item.OwnerId, item.Url)).ToArray();
         var pending = references.Where(item => !already.Contains((item.OwnerId, item.Url))).ToArray();
         var done = 0;
         var errors = new List<string>();
         try
         {
-            foreach (var reference in pending)
+            foreach (var group in pending.GroupBy(r => owners[r.OwnerId]).OrderBy(g => g.Key))
             {
-                token.ThrowIfCancellationRequested();
-                if (!_projects.OpenProjects.Any(item => ReferenceEquals(item.Project, project))) break;
-                progress?.Report(new($"正在处理标注图片 {done + errors.Count + 1}/{pending.Length}…"));
-                try
+                var total = group.Count();
+                var processed = 0;
+                void Report()
                 {
-                    var result = await (MarkerDownloaderForAutomation ?? _externalMediaDownloader)
-                        .DownloadAsync(reference.Url, cancellationToken: token);
-                    token.ThrowIfCancellationRequested();
-                    await SaveExternalToProjectAsync(project, reference, result, token, allowInactive: true);
-                    done++;
+                    PhotoPercent = processed * 100d / total;
+                    var message = $"轨迹 {group.Key+1}/{tracks.Count}  {tracks[group.Key].Name}\n待下载图片处理进度  {processed}/{total} 张";
+                    ProgressMessage = message;
+                    progress?.Report(new(message, false));
                 }
-                catch (Exception error) when (error is not OperationCanceledException)
+                Report();
+                foreach (var reference in group)
                 {
-                    errors.Add($"{reference.DisplayName ?? "标注图片"}：{error.Message}");
+                    token.ThrowIfCancellationRequested();
+                    if (!_projects.OpenProjects.Any(item => ReferenceEquals(item.Project, project))) break;
+    
+                    try
+                    {
+                        var result = await (MarkerDownloaderForAutomation ?? _externalMediaDownloader)
+                            .DownloadAsync(reference.Url, cancellationToken: token);
+                        token.ThrowIfCancellationRequested();
+                        await SaveExternalToProjectAsync(project, reference, result, token, allowInactive: true);
+                        done++;
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        errors.Add($"{reference.DisplayName ?? "标注图片"}：{error.Message}");
+                    }
+                    processed++;
+                    Report();
                 }
             }
         }
         finally
         {
+            PhotoPercent = -1;
+            ProgressMessage = "";
             if (done > 0)
             {
                 QueueGuideAutoSave(project);

@@ -6,7 +6,7 @@ export function distanceWeights(relativeDepth,pitch,p=groundProfile(15,25)){
  const k=detailStrength(pitch),near=smooth(p.nearStart,p.nearEnd,relativeDepth),far=smooth(p.farStart,p.farEnd,relativeDepth);
  return [1-k*near,k*(near-far),k*far];
 }
-export function contourIntervals(zoom,low=100,high=10){const near=zoom<13?0:zoom<15?low:high;return [near,100,200];}
+export function contourIntervals(zoom,low=100,high=10,middle=50){const near=zoom<11?0:zoom<13?low:zoom<14?middle:high;return [near,100,200];}
 export function labelInterval(intervals,weights){return weights[2]>.12?intervals[2]:weights[1]>.12?intervals[1]:intervals[0];}
 // 分区以地图定位中心为圆心，使用真实水平地面距离，与屏幕上下位置、相机高程无关。
 export function groundProfile(zoom,latitude){

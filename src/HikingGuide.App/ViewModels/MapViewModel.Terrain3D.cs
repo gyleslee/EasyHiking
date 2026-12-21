@@ -5,6 +5,13 @@ namespace HikingGuide.App.ViewModels;
 
 public sealed partial class MapViewModel
 {
+    internal async Task ShowDemProbe(Guid id,bool enable){
+        var b=_bridge??throw new InvalidOperationException();
+        var state=b.ConfigureTerrain3D(new Terrain3DSettings{TerrainDemDatabaseId=id,Enabled=enable});
+        await b.SendAsync(MapProtocol.SerializeCommand("SetTerrainState",state));
+        await b.SendAsync(MapProtocol.SerializeCommand("SetOfflineTerrain",b.ConfigureOfflineTerrain(new OfflineTerrainSettings{DemDatabaseId=id,ContoursVisible=true,HillshadeVisible=true})));
+        if(enable)await b.SendAsync(MapProtocol.SerializeCommand("SetTerrainCamera",new{northUp=false,pitch=50}));
+    }
     private long _terrainRevision;
     private MapEventMessage? _reloadTerrainView;
     private bool _terrainCameraInitialized;

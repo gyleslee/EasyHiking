@@ -8,6 +8,21 @@ namespace HikingGuide.Core.Tests;
 public sealed class ProjectSerializationTests
 {
     [Fact]
+    public void SparsePointMetadata_RoundTripsLegacyAndIsolatedValues()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var empty = JsonSerializer.Deserialize<TrackPoint>("""{"originalAttributes":{}}""", options)!;
+        var other = new TrackPoint();
+        Assert.DoesNotContain("originalAttributes", JsonSerializer.Serialize(empty, options));
+        empty.OriginalAttributes["gpx:name"] = "山顶";
+        Assert.False(other.HasOriginalAttributes);
+        var restored = JsonSerializer.Deserialize<TrackPoint>(JsonSerializer.Serialize(empty, options), options)!;
+        Assert.Equal("山顶", restored.OriginalAttributes["gpx:name"]);
+        Assert.Equal("旧值", JsonSerializer.Deserialize<TrackPoint>(
+            """{"originalAttributes":{"gpx:name":"旧值"}}""", options)!.OriginalAttributes["gpx:name"]);
+    }
+
+    [Fact]
     public void Project_JsonRoundTrip_PreservesCoreData()
     {
         var trackPoint = new TrackPoint

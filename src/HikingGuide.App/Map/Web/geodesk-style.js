@@ -1,3 +1,4 @@
+import {keepRoadDetail} from './vector-road-lod.js';
 import { addThemeLayers, removeThemeLayer, themeProbeId } from "./theme-renderer.js";
 
 // G2 内置验证样式
@@ -30,6 +31,7 @@ export function configureGeoDeskSlot(map, slot, value) {
     if (slot.vectorTemplate !== template) {
       if (map.getSource(source)) map.removeSource(source);
       if (template) map.addSource(source, {type: "vector", tiles: [template], minzoom: 0, maxzoom: value?.vectorMaxZoom ?? 14});
+      if (template) keepRoadDetail(map,source);
     }
     slot.vectorLayers = [];
     slot.themeImages = [];

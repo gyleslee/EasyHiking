@@ -107,7 +107,7 @@ public partial class App : System.Windows.Application
         _loggingService.Information("应用程序启动");
 
         var dataPaths = new ApplicationDataPaths();
-        DemCatalog = new DemDatabaseCatalog(dataPaths);
+        DemCatalog = new DemDatabaseCatalog(dataPaths){Online=new OnlineDem(dataPaths.RootDirectory,DemDatabaseWindow.DecodeTile)};
         // DEM索引/GDAL与全局设置、收藏库互不依赖，后台并行准备；窗口构造前统一等待。
         var demInitialization = Task.Run(async () =>
         {
@@ -296,6 +296,13 @@ public partial class App : System.Windows.Application
         }
         var layoutSmoke = Array.FindIndex(e.Args, value => value is "--panel-layout-ui-test" or "--panel-layout-reopen-test");
         var localTracksSmoke = Array.IndexOf(e.Args, "--local-track-library-test");
+        if(Array.IndexOf(e.Args,"--dem-online-test") is int di&&di>=0&&di+1<e.Args.Length){
+            var ok=await TestOnlineDem(window,_viewModel,e.Args[di+1]);window.ApproveAutomationClose();Shutdown(ok?0:1);return;
+        }
+        if (Array.IndexOf(e.Args,"--weather-test") is int wi && wi>=0 && wi+1<e.Args.Length){
+            var ok=await TestWeather(window,_viewModel,e.Args[wi+1]);
+            window.ApproveAutomationClose(); Shutdown(ok?0:1);return;
+        }
         var trackImportStress = Array.IndexOf(e.Args, "--track-import-stress-test");
         if (trackImportStress >= 0)
         {

@@ -5,11 +5,19 @@ namespace HikingGuide.Infrastructure.Maps;
 /// <summary>地图测试与实际加载共用的有限次重定向；跨站不转发图源鉴权头。</summary>
 public static class MapTileHttpTransport
 {
-    public static HttpClient CreateClient() => new(new HttpClientHandler
+    public static HttpClient CreateClient()
     {
-        AllowAutoRedirect = false,
-        UseCookies = false
-    }) { Timeout = TimeSpan.FromSeconds(15) };
+        var client = new HttpClient(new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            MaxConnectionsPerServer = 2,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli
+        }) { Timeout = TimeSpan.FromSeconds(15) };
+        var version = typeof(MapTileHttpTransport).Assembly.GetName().Version!.ToString(3);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("EasyHiking/" + version);
+        return client;
+    }
 
     /// <remarks>传入的客户端须关闭自动重定向；返回的响应由调用方释放。</remarks>
     public static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpRequestMessage request,

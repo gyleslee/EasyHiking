@@ -1,10 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {parentTile,contourInterval,heightAt,monotoneCubic,surfaceSize} from '../../src/HikingGuide.App/Map/Web/gpu-contours.js';
+import {GpuContourLayer,parentTile,contourInterval,heightAt,monotoneCubic,surfaceSize} from '../../src/HikingGuide.App/Map/Web/gpu-contours.js';
+
+test('二维地图释放冷纹理，保留可见瓦片和高程样本，三维不提前回收',()=>{
+ const removed=[];
+ const layer=new GpuContourLayer({getTerrain:()=>true},()=>{});
+ layer.gl={deleteTexture:id=>removed.push(id)};
+ layer.visible=[{z:13,x:0,y:0}];
+ for(let i=0;i<12;i++)layer.tiles.set('13/'+i+'/0',{used:i,texture:i+1,data:[i]});
+ layer.trim();
+ assert.deepEqual(removed,[]);
+ layer.map.getTerrain=()=>null;
+ layer.trim();
+ assert.deepEqual(removed,[4,3,2]);
+ assert.equal(layer.tiles.get('13/0/0').texture,1);
+ assert.deepEqual(layer.tiles.get('13/1/0').data,[1]);
+ assert.equal(layer.tiles.get('13/1/0').texture,null);
+ assert.equal(layer.tiles.size,12);
+});
 
 test('等高距由全场相机档位决定，不由Terrain混合瓦片LOD决定',()=>{
- assert.equal(contourInterval(12.99),0);assert.equal(contourInterval(13),100);assert.equal(contourInterval(14.99),100);assert.equal(contourInterval(15),10);assert.equal(contourInterval(22),10);
+ assert.equal(contourInterval(10.99),0);assert.equal(contourInterval(11),100);assert.equal(contourInterval(12.99),100);assert.equal(contourInterval(13),50);assert.equal(contourInterval(13.99),50);assert.equal(contourInterval(14),10);assert.equal(contourInterval(15),10);assert.equal(contourInterval(22),10);
 });
 test('子瓦片准确映射至共同高程母瓦片UV，含world wrap',()=>{
  const p=parentTile({z:16,x:41701,y:29005},11);

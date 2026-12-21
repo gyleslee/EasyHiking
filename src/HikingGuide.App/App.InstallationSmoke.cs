@@ -20,6 +20,43 @@ public partial class App
         var checks=new Dictionary<string,bool>();string? error=null;
         if(!folder.StartsWith(@"F:\Codex\Temp\",StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("安装验收必须隔离");
         var app=AppContext.BaseDirectory;
+        if(Environment.GetEnvironmentVariable("HG_WIZARD_ONLY")=="1")
+        {
+            Directory.CreateDirectory(folder);
+            var setup=new FirstRunSetupWindow(window,map);
+            var onlineOpened=false;
+            setup.StepOpened+=dialog=>dialog.Loaded+=async(_,_)=>
+            {
+                await T10ManualLayoutAsync(dialog);
+                if(dialog is DemDatabaseWindow dem)
+                {
+                    await CaptureT10ClientAsync(dialog,Path.Combine(folder,"wizard-local.png"));
+                    var link=FavoritesPanel.Descendants<System.Windows.Controls.Button>(dem).First(b=>b.Content as string=="设置在线高程数据库…");
+                    link.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                    await T10ManualLayoutAsync(dialog);
+                    onlineOpened=(dem.pages.SelectedItem as System.Windows.Controls.TabItem)?.Header as string=="在线高程数据库";
+                    await CaptureT10ClientAsync(dialog,Path.Combine(folder,"wizard-online.png"));
+                }
+                dialog.Close();
+            };
+            var confirmed=false;
+            var routingAfterSelection=false;
+            setup.StepOpened+=dialog=>{if(dialog is BRouterSettingsWindow)routingAfterSelection=confirmed;};
+            setup.DemSelectionReady+=async()=>{
+                await T10ManualLayoutAsync(setup);
+                var box=FavoritesPanel.Descendants<System.Windows.Controls.ComboBox>(setup).First();
+                box.SelectedValue=HikingGuide.Infrastructure.Elevation.OnlineDem.Auto;
+                await CaptureT10ClientAsync(setup,Path.Combine(folder,"wizard.png"));
+                confirmed=box.SelectedValue is Guid && !routingAfterSelection;
+                setup.FinishButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+                await setup.FinishAsync();
+            };
+            setup.ShowDialog();
+            var saved=GlobalSettingsService.Current;
+            var ok=onlineOpened && routingAfterSelection && saved.Terrain3D?.TerrainDemDatabaseId==HikingGuide.Infrastructure.Elevation.OnlineDem.Auto && saved.OfflineTerrain.DemDatabaseId==HikingGuide.Infrastructure.Elevation.OnlineDem.Auto;
+            File.WriteAllText(output,ok?"PASS online tab and automatic DEM selection":"FAIL");
+            return ok;
+        }
         Dictionary<string,string> Snapshot()=>Directory.GetFiles(app,"*",SearchOption.AllDirectories).ToDictionary(p=>p,p=>Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(p))));
         var before=Snapshot();
         try
@@ -33,8 +70,8 @@ public partial class App
             checks["新配置等高线和30%阴影默认启用"]=GlobalSettingsService.Current.OfflineTerrain is{ContoursVisible:true,HillshadeVisible:true,HillshadeOpacity:.3};
             checks["首次设置状态初始未完成"]=!GlobalSettingsService.Current.FirstRunSetupCompleted;
             var seed=JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(Path.Combine(app,"Defaults","settings.json")));
-            checks["T180程序集与窗口版本一致"]=HikingGuide.Core.Software.SoftwareIdentity.DisplayVersion=="V2.0.0"&&window.Title.Contains("V2.0.0",StringComparison.Ordinal)
-                &&System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(app,"易行徒步规划制作器.dll")).FileVersion=="2.0.0.0";
+            checks["T180程序集与窗口版本一致"]=HikingGuide.Core.Software.SoftwareIdentity.DisplayVersion=="V2.1.0"&&window.Title.Contains("V2.1.0",StringComparison.Ordinal)
+                &&System.Diagnostics.FileVersionInfo.GetVersionInfo(Path.Combine(app,"易行徒步规划制作器.dll")).FileVersion=="2.1.0.0";
             checks["新配置地形夸张默认1.5且不携带个人DEM"]=GlobalSettingsService.Current.Terrain3D is{Exaggeration:1.5,TerrainDemDatabaseId:null,Enabled:false};
             var layout=GlobalSettingsService.Current.PanelLayout!;
             checks["预置布局与用户指定F盘布局一致"]=Math.Abs(layout.BottomFraction-seed.GetProperty("panelLayout").GetProperty("bottomFraction").GetDouble())<.000001
@@ -51,12 +88,12 @@ public partial class App
             if(!map.IsReady)throw new InvalidOperationException("地图尚未就绪，停止默认布局截图。");
             await CaptureT10ClientAsync(window,Path.Combine(folder,"T180-默认布局.png"));
             var about=new AboutWindow{Owner=window};about.Show();await T10ManualLayoutAsync(about);
-            checks["关于窗口显示T180"]=about.VersionLabel.Text=="软件版本：V2.0.0";
+            checks["关于窗口显示T180"]=about.VersionLabel.Text=="软件版本：V2.1.0";
             await CaptureT10ClientAsync(about,Path.Combine(folder,"T180-关于.png"));about.Close();
             var terrain=new Terrain3DWindow(map){Owner=window};terrain.Show();await T10ManualLayoutAsync(terrain);
             checks["3D设置实际控件回显1.5"]=terrain.Exaggeration.Value==1.5&&terrain.ExaggerationInput.Text==1.5.ToString("F1",System.Globalization.CultureInfo.CurrentCulture);
             await CaptureT10ClientAsync(terrain,Path.Combine(folder,"T180-3D默认设置.png"));terrain.Close();
-            var manual=new WebView2();var manualWindow=new Window{Title="V2.0.0操作说明验证",Content=manual,Width=1280,Height=800,Owner=window};manualWindow.Show();
+            var manual=new WebView2();var manualWindow=new Window{Title="V2.1.0操作说明验证",Content=manual,Width=1280,Height=800,Owner=window};manualWindow.Show();
             var env=await CoreWebView2Environment.CreateAsync(null,Path.Combine(folder,"ManualWebView2"));
             await manual.EnsureCoreWebView2Async(env);
             manual.CoreWebView2.SetVirtualHostNameToFolderMapping("hikingguide-manual.local",Path.Combine(app,"docs"),CoreWebView2HostResourceAccessKind.Allow);
@@ -91,9 +128,9 @@ public partial class App
                 titles.Add(dialog.Title);await T10ManualLayoutAsync(dialog);
                 await CaptureT10ClientAsync(dialog,Path.Combine(folder,$"首次设置-{titles.Count}.png"));dialog.Close();
             };
-            wizard.StepsFinished+=async()=>{await T10ManualLayoutAsync(wizard);await CaptureT10ClientAsync(wizard,Path.Combine(folder,"首次设置-向导.png"));await wizard.FinishAsync();};
+            wizard.DemSelectionReady+=async()=>{await T10ManualLayoutAsync(wizard);await CaptureT10ClientAsync(wizard,Path.Combine(folder,"首次设置-向导.png"));wizard.FinishButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));await wizard.FinishAsync();};
             wizard.ShowDialog();
-            checks["实际依次自动打开DEM和BRouter设置"]=titles.Count==2&&titles[0].Contains("DEM",StringComparison.Ordinal)&&titles[1].Contains("BRouter",StringComparison.Ordinal);
+            checks["确认地图DEM后进入BRouter设置"]=titles.Count==2&&titles[0].Contains("DEM",StringComparison.Ordinal)&&titles[1].Contains("BRouter",StringComparison.Ordinal);
             var reloaded=new GlobalSettingsService(new ApplicationDataPaths(),LoggingService,MapSourceTemplateService);await reloaded.LoadAsync();
             checks["完成状态保存后下次不重复启动向导"]=reloaded.Current.FirstRunSetupCompleted;
             checks["所选DEM与30%阴影设置保存正确"]=reloaded.Current.OfflineTerrain.DemDatabaseId==mounted.Database.Id&&reloaded.Current.OfflineTerrain is{ContoursVisible:true,HillshadeVisible:true,HillshadeOpacity:.3};

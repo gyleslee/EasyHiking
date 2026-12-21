@@ -24,12 +24,21 @@ public sealed class GlobalSettings
     public PathReference? DefaultExportDirectory { get; set; }
     public int AutoSaveIntervalMinutes { get; set; } = 5;
     public double FlatSlopeThresholdPercent { get; set; } = new HikingGuide.Core.Elevation.LocusTerrainDistanceProfile().FlatSlopeThresholdPercent;
+    public bool ShowPlanningViaPoints { get; set; }
     public bool ShowFavoritesOnMap { get; set; } = true;
     public bool FirstRunSetupCompleted { get; set; }
     public MainWindowPanelLayout? PanelLayout { get; set; } = MainWindowPanelLayout.Default;
     public PanelVisibilitySettings PanelVisibility { get; set; } = new();
     public Dictionary<string, double> MountedMapColumnWidths { get; set; } = [];
     public Dictionary<string, int> MountedMapColumnOrder { get; set; } = [];
+    public bool GuideWeatherVisible { get; set; } = true;
+    public int[] GuideWeatherFields { get; set; } = Enumerable.Range(0,11).ToArray();
+    public string[] GuideHiddenColumns { get; set; } = [];
+    public string[] GuideNodeOrder { get; set; } = [];
+    public string[] GuideDailyOrder { get; set; } = [];
+    public double[] GuidePlanPosition { get; set; } = [];
+    public double[] GuideLocationPosition { get; set; } = [];
+    public double[] GuideDailyBounds { get; set; } = [];
     public Dictionary<string, double> GuideTableColumnWidths { get; set; } = [];
 }
 
@@ -43,12 +52,13 @@ public sealed record PanelVisibilitySettings
     public bool Planning { get; init; } = true;
     public bool Analysis { get; init; } = true;
     public bool Favorites { get; init; } = true;
+    public bool Weather { get; init; } = true;
     public bool LocalTracks { get; init; } = true;
     public bool Status { get; init; } = true;
     [System.Text.Json.Serialization.JsonIgnore]
     public bool AnyUpper => Project || Map || Properties;
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool AnyBottom => Guide || Planning || Analysis || Favorites || LocalTracks;
+    public bool AnyBottom => Guide || Planning || Analysis || Favorites || LocalTracks || Weather;
 }
 
 /// <summary>只保存软件面板比例，不进入项目文件；比例适配不同窗口/屏幕大小。</summary>

@@ -55,8 +55,8 @@ export class TrackDisplay {
    m.setPaintProperty(`track-endpoint-labels-${key}`,"text-opacity",p.opacity);m.setLayoutProperty(`track-endpoint-labels-${key}`,"visibility",p.showEndpointText?"visible":"none");
    m.setLayoutProperty(`track-endpoint-labels-${key}`,"text-field",endpointText(p.endpoints));
   }
-  m.setFilter("track-direction-arrows",["all",["==",["get","arrowsAllowed"],true],["any",...Object.keys(filters).filter(k=>s[k].arrows).map(k=>filters[k])]]);
-  m.setPaintProperty("track-direction-arrows","line-opacity",["case",filters.selected,s.selected.opacity,filters.mainGuide,s.mainGuide.opacity,s.ordinary.opacity]);
+  m.setFilter("track-direction-arrows",["any",false,...Object.keys(filters).filter(k=>s[k].arrows).map(k=>filters[k])]);
+  m.setPaintProperty("track-direction-arrows","icon-opacity",["case",filters.selected,s.selected.opacity,filters.mainGuide,s.mainGuide.opacity,s.ordinary.opacity]);
   this.applyLocalSelectionStyle();
   this.reorder();
  }

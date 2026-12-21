@@ -10,25 +10,57 @@ public sealed record RasterTileImage(int Width,int Height,byte[] Rgba);
 public sealed class RasterTileReprojection
 {
     public const string AlgorithmVersion="raster-crs-1";
-    public const int TileSize=256;
+    private readonly int TileSize;
     private readonly (double X,double Y)[] _pixels;
     private readonly int _zoom;
     public IReadOnlyCollection<RasterTileAddress> RequiredTiles {get;}
-    public RasterTileReprojection(int zoom,int x,int y,MapSourceCoordinateSystem system,CancellationToken token=default)
+    public RasterTileReprojection(int zoom,int x,int y,MapSourceCoordinateSystem system,CancellationToken token=default,int tileSize=256)
     {
+        if (tileSize is not (256 or 512)) throw new ArgumentOutOfRangeException(nameof(tileSize));
+        TileSize=tileSize;
         if(zoom is <0 or >24||x<0||y<0||x>=(1<<zoom)||y>=(1<<zoom))throw new ArgumentOutOfRangeException(nameof(zoom),"瓦片编号无效。");
         if(!Enum.IsDefined(system))throw new ArgumentOutOfRangeException(nameof(system),"不支持该图源坐标系。");
         _zoom=zoom;_pixels=new (double,double)[TileSize*TileSize];var needed=new HashSet<RasterTileAddress>();
+        // 高层级 GCJ 在同一行内平滑变化。边界和经度 105 度附近保留逐像素计算。
+        var west=MapCoordinateTransform.FromTile(x,y,zoom).Longitude;
+        var east=MapCoordinateTransform.FromTile(x+1,y,zoom).Longitude;
+        var step=system==MapSourceCoordinateSystem.Gcj02 && zoom>=13 &&
+            west>73.66 && east<135.05 && (east<104.99 || west>105.01) ? 8 : 1;
         for(var row=0;row<TileSize;row++)
         {
             token.ThrowIfCancellationRequested();
-            for(var col=0;col<TileSize;col++)
+            (double X,double Y) Project(int col)
             {
                 var wgs=MapCoordinateTransform.FromTile(x+(col+.5)/TileSize,y+(row+.5)/TileSize,zoom);
                 var coordinate=MapCoordinateTransform.FromWgs84(wgs.Longitude,wgs.Latitude,system);
-                var pixel=MapCoordinateTransform.ToTile(coordinate.Longitude,coordinate.Latitude,zoom);
+                return MapCoordinateTransform.ToTile(coordinate.Longitude,coordinate.Latitude,zoom);
+            }
+            var end=0;
+            var pixel=Project(0);
+            var target=pixel;
+            double sx=0,sy=0;
+            RasterTileAddress? previous=null;
+            for(var col=0;col<TileSize;col++)
+            {
+                if(col==end)
+                {
+                    pixel=target;
+                    end=Math.Min(col+step,TileSize-1);
+                    if(end>col)
+                    {
+                        target=Project(end);
+                        sx=(target.X-pixel.X)/(end-col);
+                        sy=(target.Y-pixel.Y)/(end-col);
+                    }
+                }
+                else pixel=(pixel.X+sx,pixel.Y+sy);
                 _pixels[row*TileSize+col]=pixel;
                 // 双线性插值可能读取跨瓦片边界的像素，边界两侧都纳入下载计划。
+                var radius=.5/TileSize;
+                var first=Address(pixel.X-radius,pixel.Y-radius);
+                if(first!=previous) needed.Add(first);
+                previous=first;
+                if(first==Address(pixel.X+radius,pixel.Y+radius))continue;
                 for(var dy=-1;dy<=1;dy+=2)for(var dx=-1;dx<=1;dx+=2)
                     needed.Add(Address(pixel.X+dx*.5/TileSize,pixel.Y+dy*.5/TileSize));
             }
@@ -47,7 +79,7 @@ public sealed class RasterTileReprojection
             if(!tiles.TryGetValue(key,out var image)||image.Width is <1 or >2048||image.Height is <1 or >2048||image.Rgba.Length!=image.Width*image.Height*4)
                 throw new ArgumentException("纠偏需要的地图瓦片缺失或图片格式无效。",nameof(tiles));
         var result=new byte[TileSize*TileSize*4];
-        // 以标准256像素格采样；512等高分辨率瓦片先在相同地理范围内采样。
+        // 按图源设定的像素格采样，保持 XYZ 地理范围。
         void Sample(long px,long py,Span<double> color)
         {
             var extent=(long)(1<<_zoom)*TileSize;

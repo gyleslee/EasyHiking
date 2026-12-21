@@ -6,7 +6,12 @@ public sealed record GuideOutputColumn(string Key, string Header, string Templat
 public sealed record GuideOutputRow(Guid NodeId, IReadOnlyDictionary<string, object?> Values);
 public sealed record GuideExportSnapshot(string TrackName, GuideCalculationSettings Settings,
     IReadOnlyList<GuideOutputColumn> Columns, IReadOnlyList<GuideOutputRow> Rows,
-    IReadOnlyDictionary<Guid, GuidePlanTimingResult> PlanTimings, IReadOnlyList<string> Warnings);
+    IReadOnlyDictionary<Guid, GuidePlanTimingResult> PlanTimings, IReadOnlyList<string> Warnings)
+{
+    public HashSet<string> HiddenKeys {get;init;} = [];
+    public string[] WeatherKeys {get;init;} = [];
+    public object?[][] WeatherRows {get;init;} = [];
+}
 
 /// <summary>业务层生成最终类型化数值；Excel及GUI共享，不依赖公式或窗口。</summary>
 public static class GuideExportSnapshotBuilder
@@ -28,8 +33,8 @@ public static class GuideExportSnapshotBuilder
             var columns = new List<GuideOutputColumn> { new("Index", "编号", "Index"), new("GuideNodeName", "位置（攻略节点）", "GuideNodeName"), new("Elevation", "海拔m", "Elevation") };
             for (var i = 0; i < plans.Length; i++)
             {
-                columns.Add(new("Plan:" + plans[i].PlanId, $"行进方案{i + 1}", "TravelPlanPrototype"));
-                columns.Add(new("Arrival:" + plans[i].PlanId, $"方案{i + 1}计划抵达时间", "PlannedArrivalPrototype", true));
+                columns.Add(new("Plan:" + plans[i].PlanId, plans[i].DisplayName(i), "TravelPlanPrototype"));
+                columns.Add(new("Arrival:" + plans[i].PlanId, string.IsNullOrWhiteSpace(plans[i].Name) ? $"方案{i + 1}计划抵达时间" : plans[i].DisplayName(i) + "计划抵达时间", "PlannedArrivalPrototype", true));
             }
             columns.AddRange(new[] { new GuideOutputColumn("ActualArrival", "实际抵达时间", "ActualArrival", true),
                 new("PlannedDuration", "计划用时h", "PlannedDuration"), new("AverageSpeedDuration", "均速分段用时h", "AverageSpeedDuration"),
@@ -49,7 +54,7 @@ public static class GuideExportSnapshotBuilder
                 {
                     var activeStarts = nodes.Take(nodes.Length - 1).Select(n => n.Id).ToHashSet();
                     var invalidStarts = plans[p].DailyStartNodeIds.Count(id => !activeStarts.Contains(id));
-                    warnings.Add($"行进方案{p + 1}{(invalidStarts > 0 ? $"有{invalidStarts}个每日起点已不存在或不能作为起点" : "的每日边界待确认")}，计划抵达时间暂停计算；请点击“确认每日边界”确认当前行程，或在“行进方案管理”重新设置。");
+                    warnings.Add($"{plans[p].DisplayName(p)}{(invalidStarts > 0 ? $"有{invalidStarts}个每日起点已不存在或不能作为起点" : "的每日边界待确认")}，计划抵达时间暂停计算；请点击“确认每日边界”确认当前行程，或在“行进方案管理”重新设置。");
                 }
             if (timings.Values.Any(t => t.Days.Any(d => d.Departure is null))) warnings.Add("部分每日出发时间未填写，相关计划抵达时间留空。");
             if (timings.Values.Any(t => t.Days.Any(d => d.PlannedDurationHours is null))) warnings.Add("部分人工计划用时未填写，相关抵达时间及每日总用时留空。");

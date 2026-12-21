@@ -19,6 +19,7 @@ internal sealed class TrackPoiExportPanel : StackPanel
     }).ToArray();
     private readonly TextBlock _error = new() { Foreground = System.Windows.Media.Brushes.Firebrick, TextWrapping = TextWrapping.Wrap };
 
+    public void DirectSearch(){ _include.IsChecked=true; _include.Visibility=Visibility.Collapsed; }
     public TrackPoiExportPanel()
     {
         Children.Add(_include);

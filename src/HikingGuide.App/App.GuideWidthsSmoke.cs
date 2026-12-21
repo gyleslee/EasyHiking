@@ -44,8 +44,137 @@ public partial class App
                 await Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.Background);
                 opened.Add((main.MapContextProject!, path)); await service.SaveAsync(main.MapContextProject!, path, true);
             }
+            checks["defaultLibrary"] = (window.BottomTabs.SelectedItem as TabItem)?.Name == "LocalTracksTab";
+            window.BottomTabs.SelectedItem = window.GuideTab;
+            await Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ContextIdle);
             await OpenNew(reopen ? "重启后新建项目" : "初始项目", !reopen);
             var table = window.GuideWorkbench.Table;
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_MANAGER_TEST") == "1")
+            {
+                void Click(DependencyObject root,string title) => FavoritesPanel.Descendants<Button>(root)
+                    .First(b=>Equals(b.Content,title)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                async Task Manage(bool plans, bool again)
+                {
+                    var title = plans ? "行进方案管理" : "地点情况管理";
+                    var task = Dispatcher.InvokeAsync(async () =>
+                    {
+                        var w = Windows.OfType<Window>().Single(v=>v.Title.StartsWith(title));
+                        try
+                        {
+                            var left = plans ? 108 : 202;
+                            if (again) { checks[title+"位置"] = Math.Abs(w.Left-left)<3; return; }
+                            w.Left=left; w.Top=120;
+                            var list=FavoritesPanel.Descendants<ListBox>(w).Single();
+                            async Task Change(string action,string value)
+                            {
+                                Click(w,action);
+                                await Dispatcher.InvokeAsync(w.UpdateLayout,DispatcherPriority.ContextIdle);
+                                var editor=FavoritesPanel.Descendants<TextBox>(list).Single();
+                                editor.Text=value;
+                                Click(w,"保存");
+                                await Dispatcher.InvokeAsync(w.UpdateLayout,DispatcherPriority.ContextIdle);
+                                checks[value]=table.Columns.Any(c=>Equals(c.Header,value));
+                            }
+                            await Change("重命名",plans?"轻松行程":"露营地");
+                            if (plans) await Change("增加方案","快速行程");
+                            await CaptureT10ClientAsync(w,Path.Combine(folder,plans?"20-plans.png":"locations.png"));
+                        }
+                        finally { w.Close(); }
+                    }, DispatcherPriority.ApplicationIdle);
+                    Click(window.GuideWorkbench,title);
+                    await task.Task.Unwrap();
+                }
+                await Manage(true,false); await Manage(false,false);
+                await Manage(true,true); await Manage(false,true);
+                checks["arrival"]=table.Columns.Any(c=>Equals(c.Header,"轻松行程计划抵达时间"));
+                await service.SaveAsync(main.MapContextProject!,Path.Combine(folder,"named.hikeproj"),true);
+                var loaded = await service.LoadAsync(Path.Combine(folder,"named.hikeproj"));
+                checks["保存重开"] = loaded.GuideData.Plans.First().Name == "轻松行程" &&
+                    loaded.GuideData.Settings.LocationConditions.First().Name == "露营地";
+                using var logo = GetResourceStream(new Uri("pack://application:,,,/Assets/AppLogo.png"))!.Stream;
+                using var buffer = new MemoryStream();
+                await logo.CopyToAsync(buffer);
+                using var downloader = new HikingGuide.Infrastructure.Media.HttpExternalMediaDownloadService(
+                    new ApplicationDataPaths(),testHandler:new T194Http(buffer.ToArray()),
+                    resolver:(_,_)=>Task.FromResult(new[]{System.Net.IPAddress.Parse("93.184.216.34")}));
+                main.MarkerDownloaderForAutomation=downloader;
+                var sample=main.MapContextProject!;
+                var files=Directory.GetFiles(folder,"*.gpx");
+                await main.ImportLibraryTracksAsync(files,null,default);
+                var selected=sample.Tracks.Where(t=>files.Contains(t.SourceFile)).ToArray();
+                var messages=new List<string>();
+                void Observe(object? sender,System.ComponentModel.PropertyChangedEventArgs args)
+                {
+                    if(args.PropertyName=="ProgressMessage") messages.Add(main.ProgressMessage);
+                }
+                main.PropertyChanged+=Observe;
+                try
+                {
+                    await main.DownloadProjectTrackPhotosAsync(sample,selected,default);
+                    checks["图片分轨迹"] = selected.Length==2 && sample.MediaAttachments.Count==2 &&
+                        new[]{"1/2","2/2"}.All(n=>messages.Any(m=>m.Contains("轨迹 "+n)&&m.Contains("1/1 张")));
+                    await File.WriteAllLinesAsync(Path.Combine(folder,"progress.txt"),messages);
+                }
+                finally { main.PropertyChanged-=Observe; main.MarkerDownloaderForAutomation=null; }
+                await File.WriteAllTextAsync(output,JsonSerializer.Serialize(checks));
+                window.ApproveAutomationClose();
+                return checks.Values.All(v=>v);
+            }
+            if (Environment.GetEnvironmentVariable("HIKINGGUIDE_DAILY_TEST") == "1")
+            {
+                var daily = window.GuideWorkbench.DailyTable;
+                var panel = Window.GetWindow(daily)!;
+                checks["floating"] = panel.Owner == window && panel.IsVisible && window.IsEnabled && daily.ActualHeight > 120;
+                if (!reopen)
+                {
+                    await CaptureT10ElementAsync(window.GuideWorkbench, System.Windows.Media.Brushes.White, Path.Combine(folder,"18-guide.png"));
+                    await CaptureT10ClientAsync(panel,Path.Combine(folder,"daily.png"));
+                }
+                var narrow = table.Columns[3];
+                narrow.Width = 44;
+                table.UpdateLayout();
+                var label = FavoritesPanel.Descendants<DataGridColumnHeader>(table).Single(h => h.Column == narrow);
+                var wrapped = FavoritesPanel.Descendants<TextBlock>(label).First();
+                checks["twoLines"] = wrapped.ActualHeight > 18 && wrapped.ActualHeight <= 36.5 && label.VerticalContentAlignment == VerticalAlignment.Center;
+                narrow.Width = 164;
+                table.UpdateLayout();
+                checks["oneLine"] = wrapped.ActualHeight <= 18.5;
+                var nodeColumn = table.Columns[4];
+                var dayColumn = daily.Columns[4];
+                if (!reopen)
+                {
+                    panel.Left = 105; panel.Top = 115; panel.Width = 825; panel.Height = 311;
+                    foreach (var grid in new[] { table, daily })
+                    {
+                        var moved = grid.Columns[4];
+                        moved.Width = 87;
+                        moved.DisplayIndex = 0;
+                        typeof(DataGrid).GetMethod("OnColumnReordered", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                            .Invoke(grid, new object[] { new DataGridColumnEventArgs(moved) });
+                    }
+                    await Dispatcher.InvokeAsync(panel.UpdateLayout, DispatcherPriority.ContextIdle);
+                }
+                checks["order"] = nodeColumn.DisplayIndex == 0 && dayColumn.DisplayIndex == 0;
+                checks["width"] = Math.Abs(nodeColumn.ActualWidth-87)<2 && Math.Abs(dayColumn.ActualWidth-87)<2;
+                checks["bounds"] = Math.Abs(panel.Left-105)<3 && Math.Abs(panel.Top-115)<3 && Math.Abs(panel.ActualWidth-825)<3 && Math.Abs(panel.ActualHeight-311)<3;
+                window.BottomTabs.SelectedIndex = 4;
+                await Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ContextIdle);
+                checks["nonmodal"] = panel.IsVisible && window.IsEnabled;
+                var oldSource = daily.ItemsSource;
+                await OpenNew("SwitchProject",false);
+                checks["sync"] = daily.ItemsSource != null && !ReferenceEquals(oldSource,daily.ItemsSource) && panel.IsVisible;
+                panel.Close();
+                window.BottomTabs.SelectedItem = window.GuideTab;
+                await Dispatcher.InvokeAsync(window.UpdateLayout, DispatcherPriority.ContextIdle);
+                checks["once"] = Window.GetWindow(daily) == null;
+                window.GuideWorkbench.ShowDaily();
+                checks["reopen"] = Window.GetWindow(daily)?.IsVisible == true;
+                Window.GetWindow(daily)?.Close();
+                await window.GuideWorkbench.FlushColumnWidthsAsync();
+                await File.WriteAllTextAsync(output, JsonSerializer.Serialize(checks));
+                window.ApproveAutomationClose();
+                return checks.Values.All(v=>v);
+            }
             var keys = new[] { "Guide:GuideNodeName", "Guide:Plan:行进方案1", "Guide:Arrival:方案1计划抵达时间", "Guide:Location:营地" };
             DataGridColumn Column(string key) => table.Columns.First(c =>
                 GuideTablePresentation.ColumnWidthKey(new(c.SortMemberPath, c.Header.ToString()!, "", Location: c.SortMemberPath.StartsWith("Location:"))) == key);
